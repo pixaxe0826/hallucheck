@@ -37,6 +37,7 @@ class Settings:
     max_workers: int
     hotkey: str
     report_dir: Path
+    local_hotkey: str = "ctrl+alt+j"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -52,4 +53,5 @@ class Settings:
             max_workers=int(_env("HC_MAX_WORKERS", "6")),
             hotkey=_env("HC_HOTKEY", "ctrl+alt+h"),
             report_dir=Path(_env("HC_REPORT_DIR", str(ROOT / "reports"))),
+            local_hotkey=_env("HC_LOCAL_HOTKEY", "ctrl+alt+j"),
         )

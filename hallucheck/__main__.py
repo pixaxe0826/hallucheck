@@ -1,11 +1,20 @@
 """CLI 진입점.
 
 사용 예:
+  # 1) Claude Desktop 연동 (최초 1회 자동 등록)
+  python -m hallucheck --install-claude
+
+  # 2) 로컬 파일 인용 검증 (PDF, Markdown, 코드, HWPX, DOCX)
+  python -m hallucheck --local --clipboard                # 클립보드 답변 검증 (폴더 권한 팝업)
+  python -m hallucheck --local --folder ./docs --file a.txt
+  python -m hallucheck --local --deterministic --clipboard # API 호출 없이 100% 로컬 검증
+
+  # 3) 웹 검색 기반 일반 팩트체크 (기존 모드)
   python -m hallucheck "검증할 답변 텍스트"
-  python -m hallucheck --clipboard          # 클립보드 내용 검증
-  python -m hallucheck --file answer.txt
-  python -m hallucheck --hotkey             # 상주 모드: 답변 복사 → Ctrl+Alt+H
-  python -m hallucheck --clipboard --mock   # API 호출 없이 리포트 화면 미리보기
+  python -m hallucheck --clipboard
+
+  # 4) 단축키 상주 모드 (Ctrl+Alt+H: 웹 검증 / Ctrl+Alt+J: 로컬 인용 검증)
+  python -m hallucheck --hotkey
 """
 from __future__ import annotations
 
@@ -16,6 +25,9 @@ import webbrowser
 from pathlib import Path
 
 from .config import Settings
+from .local_report import local_console_summary, save_local_report
+from .local_verifier import run_local_check
+from .permissions import PermissionManager
 from .pipeline import make_backend, run_check
 from .report import console_summary, save_report
 
@@ -39,64 +51,123 @@ def check_and_report(text: str, settings: Settings, mock: bool, open_browser: bo
     return path
 
 
-def hotkey_mode(settings: Settings, mock: bool, open_browser: bool) -> None:
-    from .winutil import get_clipboard_text, listen_hotkey
+def local_check_and_report(
+    text: str,
+    settings: Settings,
+    permissions: PermissionManager,
+    use_llm: bool,
+    open_browser: bool,
+) -> Path:
+    report = run_local_check(text, settings, permissions=permissions, use_llm=use_llm)
+    print(local_console_summary(report))
+    path = save_local_report(report, settings.report_dir)
+    print(f"\n📄 로컬 검증 리포트: {path}")
+    if open_browser:
+        webbrowser.open(path.as_uri())
+    return path
+
+
+def hotkey_mode(settings: Settings, mock: bool, deterministic: bool, open_browser: bool) -> None:
+    from .winutil import get_clipboard_text, listen_hotkeys
     import winsound
 
     busy = threading.Lock()
+    session_perms = PermissionManager(allow_prompt=True)
 
-    def on_hotkey() -> None:
-        if not busy.acquire(blocking=False):
-            print("⏳ 이전 검증이 아직 진행 중입니다.")
-            return
-        try:
-            text = get_clipboard_text().strip()
-        except Exception as e:
-            busy.release()
-            print(f"클립보드 읽기 실패: {e}")
-            return
-        if len(text) < 10:
-            busy.release()
-            print("클립보드가 비어 있거나 너무 짧습니다. 답변을 먼저 복사하세요.")
-            return
-
-        def job() -> None:
+    def make_handler(is_local: bool):
+        def on_hotkey() -> None:
+            if not busy.acquire(blocking=False):
+                print("⏳ 이전 검증이 아직 진행 중입니다.")
+                return
             try:
-                winsound.MessageBeep(winsound.MB_OK)
-                print(f"\n🔎 검증 시작 ({len(text)}자): {text[:60]!r}...")
-                check_and_report(text, settings, mock, open_browser)
-                winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                text = get_clipboard_text().strip()
             except Exception as e:
-                print(f"❌ 검증 실패: {e}")
-                winsound.MessageBeep(winsound.MB_ICONHAND)
-            finally:
                 busy.release()
+                print(f"클립보드 읽기 실패: {e}")
+                return
+            if len(text) < 10:
+                busy.release()
+                print("클립보드가 비어 있거나 너무 짧습니다. 답변을 먼저 복사하세요.")
+                return
 
-        threading.Thread(target=job, daemon=True).start()
+            def job() -> None:
+                try:
+                    winsound.MessageBeep(winsound.MB_OK)
+                    mode_name = "로컬 인용 검증" if is_local else "웹 환각 검증"
+                    print(f"\n🔎 {mode_name} 시작 ({len(text)}자): {text[:60]!r}...")
+                    if is_local:
+                        local_check_and_report(
+                            text,
+                            settings,
+                            permissions=session_perms,
+                            use_llm=not (mock or deterministic),
+                            open_browser=open_browser,
+                        )
+                    else:
+                        check_and_report(text, settings, mock, open_browser)
+                    winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                except Exception as e:
+                    print(f"❌ 검증 실패: {e}")
+                    winsound.MessageBeep(winsound.MB_ICONHAND)
+                finally:
+                    busy.release()
 
-    print(f"🟢 hallucheck 대기 중 — 답변을 복사(Ctrl+C)한 뒤 [{settings.hotkey}] 를 누르세요. 종료: Ctrl+C")
+            threading.Thread(target=job, daemon=True).start()
+
+        return on_hotkey
+
+    bindings = {settings.hotkey: make_handler(False)}
+    if settings.local_hotkey.lower() != settings.hotkey.lower():
+        bindings[settings.local_hotkey] = make_handler(True)
+
+    print(
+        f"🟢 hallucheck 대기 중 — 답변 복사(Ctrl+C) 후:\n"
+        f"   · [{settings.hotkey}] : 웹 검색 팩트체크\n"
+        f"   · [{settings.local_hotkey}] : 로컬 파일 인용 검증 (폴더 권한 승인 창)\n"
+        f"   종료: Ctrl+C"
+    )
     try:
-        listen_hotkey(settings.hotkey, on_hotkey)
+        listen_hotkeys(bindings)
     except KeyboardInterrupt:
         print("\n종료합니다.")
 
 
 def main(argv: list[str] | None = None) -> int:
     _utf8_console()
-    p = argparse.ArgumentParser(prog="hallucheck", description="LLM 답변 환각(hallucination) 검사기")
+    p = argparse.ArgumentParser(prog="hallucheck", description="LLM 답변 환각 및 로컬 파일 인용 검사기")
     p.add_argument("text", nargs="?", help="검증할 텍스트")
     p.add_argument("--clipboard", "-c", action="store_true", help="클립보드 내용을 검증")
     p.add_argument("--file", "-f", type=Path, help="파일 내용을 검증")
+    p.add_argument("--local", "-l", action="store_true", help="로컬 문서(PDF·MD·코드·HWPX·DOCX) 인용 검증 모드")
+    p.add_argument("--folder", "-d", type=Path, action="append", default=[], help="이번 실행(1회)에 허용할 로컬 폴더 (생략 시 폴더 선택 팝업)")
+    p.add_argument("--deterministic", action="store_true", help="로컬 모드에서 API 호출 없이 결정적 검사만 수행")
+    p.add_argument("--no-prompt", action="store_true", help="폴더 권한 GUI 창을 띄우지 않음")
     p.add_argument("--hotkey", action="store_true", help="상주 모드 (단축키로 클립보드 검증)")
+    p.add_argument("--mcp", action="store_true", help="Claude Desktop용 MCP stdio 서버 실행")
+    p.add_argument("--install-claude", action="store_true", help="Claude Desktop에 hallucheck MCP 서버 자동 등록")
     p.add_argument("--mock", action="store_true", help="API 호출 없이 가짜 결과로 실행")
     p.add_argument("--no-open", action="store_true", help="브라우저로 리포트를 열지 않음")
     args = p.parse_args(argv)
+
+    if args.mcp:
+        from .mcp_server import main as mcp_main
+        mcp_main()
+        return 0
+
+    if args.install_claude:
+        from .claude_setup import install_claude_desktop_config
+        updated = install_claude_desktop_config()
+        print("✅ Claude Desktop 설정에 hallucheck MCP 서버를 등록했습니다:")
+        for up in updated:
+            print(f"   - {up}")
+        print("\n💡 Claude Desktop 앱을 완전히 종료(트레이 포함)한 뒤 다시 실행하면 바로 사용할 수 있습니다.")
+        return 0
 
     settings = Settings.from_env()
     open_browser = not args.no_open
 
     if args.hotkey:
-        hotkey_mode(settings, args.mock, open_browser)
+        hotkey_mode(settings, args.mock, args.deterministic, open_browser)
         return 0
 
     if args.file:
@@ -113,7 +184,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        check_and_report(text, settings, args.mock, open_browser)
+        if args.local:
+            perms = PermissionManager(allow_prompt=not args.no_prompt)
+            for folder in args.folder:
+                perms.grant(folder, scope="once")
+            local_check_and_report(
+                text,
+                settings,
+                permissions=perms,
+                use_llm=not (args.mock or args.deterministic),
+                open_browser=open_browser,
+            )
+        else:
+            check_and_report(text, settings, args.mock, open_browser)
     except Exception as e:
         print(f"❌ {e}", file=sys.stderr)
         return 2

@@ -64,16 +64,27 @@ def get_clipboard_text(retries: int = 5) -> str:
 
 def listen_hotkey(hotkey: str, callback: Callable[[], None]) -> None:
     """단축키를 등록하고 누를 때마다 callback 호출. Ctrl+C로 종료."""
+    listen_hotkeys({hotkey: callback})
+
+
+def listen_hotkeys(bindings: dict[str, Callable[[], None]]) -> None:
+    """여러 전역 단축키를 동시에 등록하고 대기한다. Ctrl+C로 종료."""
     user32 = ctypes.windll.user32
-    mods, vk = parse_hotkey(hotkey)
-    if not user32.RegisterHotKey(None, 1, mods | MOD_NOREPEAT, vk):
-        raise RuntimeError(f"단축키 {hotkey} 등록 실패 — 다른 프로그램이 이미 쓰고 있을 수 있습니다. HC_HOTKEY로 바꿔보세요.")
-    msg = wt.MSG()
+    id_to_cb: dict[int, Callable[[], None]] = {}
     try:
+        for idx, (hk, cb) in enumerate(bindings.items(), 1):
+            mods, vk = parse_hotkey(hk)
+            if not user32.RegisterHotKey(None, idx, mods | MOD_NOREPEAT, vk):
+                raise RuntimeError(
+                    f"단축키 {hk} 등록 실패 — 다른 프로그램이 이미 쓰고 있을 수 있습니다. HC_HOTKEY / HC_LOCAL_HOTKEY로 바꿔보세요."
+                )
+            id_to_cb[idx] = cb
+        msg = wt.MSG()
         while True:  # GetMessage 대신 PeekMessage 폴링 → Ctrl+C가 먹힌다
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
-                if msg.message == WM_HOTKEY:
-                    callback()
+                if msg.message == WM_HOTKEY and msg.wParam in id_to_cb:
+                    id_to_cb[msg.wParam]()
             time.sleep(0.05)
     finally:
-        user32.UnregisterHotKey(None, 1)
+        for idx in id_to_cb:
+            user32.UnregisterHotKey(None, idx)
