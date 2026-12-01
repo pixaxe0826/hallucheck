@@ -1,0 +1,3 @@
+openai>=2.0
+# 선택: Gemini 검색 사용 시
+# google-genai

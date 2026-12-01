@@ -1,0 +1,79 @@
+"""Windows 전용 유틸: 클립보드 읽기 + 전역 단축키 (ctypes만 사용, 추가 설치 불필요)."""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import time
+from typing import Callable
+
+CF_UNICODETEXT = 13
+WM_HOTKEY = 0x0312
+PM_REMOVE = 0x0001
+MOD_NOREPEAT = 0x4000
+MODIFIERS = {"alt": 0x0001, "ctrl": 0x0002, "control": 0x0002, "shift": 0x0004, "win": 0x0008}
+SPECIAL_KEYS = {"space": 0x20, "enter": 0x0D, "tab": 0x09, "insert": 0x2D, "pause": 0x13}
+
+
+def parse_hotkey(hotkey: str) -> tuple[int, int]:
+    """'ctrl+alt+h' → (modifier 비트, 가상 키코드)."""
+    mods, vk = 0, None
+    for part in (p.strip().lower() for p in hotkey.split("+") if p.strip()):
+        if part in MODIFIERS:
+            mods |= MODIFIERS[part]
+        elif len(part) == 1 and part.isalnum():
+            vk = ord(part.upper())
+        elif part.startswith("f") and part[1:].isdigit() and 1 <= int(part[1:]) <= 24:
+            vk = 0x70 + int(part[1:]) - 1
+        elif part in SPECIAL_KEYS:
+            vk = SPECIAL_KEYS[part]
+        else:
+            raise ValueError(f"알 수 없는 키: {part!r}")
+    if vk is None:
+        raise ValueError(f"단축키에 일반 키가 없습니다: {hotkey!r}")
+    return mods, vk
+
+
+def get_clipboard_text(retries: int = 5) -> str:
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [wt.HWND]
+    user32.GetClipboardData.restype = wt.HANDLE
+    kernel32.GlobalLock.argtypes = [wt.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wt.HGLOBAL]
+
+    for _ in range(retries):  # 다른 앱이 클립보드를 잡고 있을 수 있음
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("클립보드를 열 수 없습니다.")
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def listen_hotkey(hotkey: str, callback: Callable[[], None]) -> None:
+    """단축키를 등록하고 누를 때마다 callback 호출. Ctrl+C로 종료."""
+    user32 = ctypes.windll.user32
+    mods, vk = parse_hotkey(hotkey)
+    if not user32.RegisterHotKey(None, 1, mods | MOD_NOREPEAT, vk):
+        raise RuntimeError(f"단축키 {hotkey} 등록 실패 — 다른 프로그램이 이미 쓰고 있을 수 있습니다. HC_HOTKEY로 바꿔보세요.")
+    msg = wt.MSG()
+    try:
+        while True:  # GetMessage 대신 PeekMessage 폴링 → Ctrl+C가 먹힌다
+            while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
+                if msg.message == WM_HOTKEY:
+                    callback()
+            time.sleep(0.05)
+    finally:
+        user32.UnregisterHotKey(None, 1)
