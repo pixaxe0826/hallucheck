@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 import queue
-import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -42,7 +42,7 @@ from .ui_scale import (
     load_ui_state,
     save_ui_state,
 )
-from .winutil import get_clipboard_text, set_clipboard_text
+from .desktop import get_clipboard_text, set_clipboard_text, open_path
 
 CARD_COLORS = {
     # 로컬 인용 판정 색상
@@ -108,7 +108,7 @@ def _open_uri_or_path(uri_or_path: str) -> None:
         if uri_or_path.startswith(("http://", "https://", "file://", "vscode://")):
             webbrowser.open(uri_or_path)
         else:
-            os.startfile(uri_or_path)  # type: ignore[attr-defined]
+            open_path(uri_or_path)
     except Exception:
         pass
 
@@ -116,7 +116,7 @@ def _open_uri_or_path(uri_or_path: str) -> None:
 def _reveal_in_explorer(file_path: str) -> None:
     p = Path(file_path)
     if p.exists():
-        subprocess.Popen(["explorer", f"/select,{p}"])
+        open_path(str(p), reveal=True)
 
 
 class OverlayApp:
@@ -542,6 +542,8 @@ class OverlayApp:
         self.cards_frame.bind("<Configure>", lambda _: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.cards_window, width=e.width))
         self.root.bind_all("<MouseWheel>", self._on_mousewheel)
+        self.root.bind_all("<Button-4>", self._on_mousewheel)
+        self.root.bind_all("<Button-5>", self._on_mousewheel)
 
     # ──────────────────────────── 설정창 연동 및 실시간 스케일 재적용 ────────────────────────────
 
@@ -711,7 +713,13 @@ class OverlayApp:
 
     def _on_mousewheel(self, event: Any) -> None:
         if not self._collapsed:
-            self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            if getattr(event, "num", None) in (4, 5):
+                units = -1 if event.num == 4 else 1
+            elif sys.platform == "darwin":
+                units = -int(event.delta)
+            else:
+                units = int(-event.delta / 120)
+            self.canvas.yview_scroll(units, "units")
 
     def _on_watch_toggled(self) -> None:
         if self.watch_var.get():

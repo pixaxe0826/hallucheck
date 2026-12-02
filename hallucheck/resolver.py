@@ -103,7 +103,6 @@ _INDEX_CACHE: dict[tuple[Path, ...], _SubfolderIndex] = {}
 def _build_subfolder_index(
     roots: tuple[Path, ...],
     permissions: PermissionManager,
-    max_files: int,
 ) -> _SubfolderIndex:
     files: list[Path] = []
     by_exact: dict[str, list[Path]] = defaultdict(list)
@@ -121,7 +120,7 @@ def _build_subfolder_index(
                 pass
             stack.append(r)
 
-    while stack and len(files) < max_files:
+    while stack:
         cur = stack.pop()
         try:
             with os.scandir(cur) as it:
@@ -141,14 +140,14 @@ def _build_subfolder_index(
                         if name.lower() in SKIP_DIRS or name in SKIP_DIRS:
                             continue
                         sub_p = Path(entry.path)
-                        if entry.is_symlink():
-                            try:
-                                real_sub = sub_p.resolve()
-                            except OSError:
-                                continue
-                            if not permissions.is_path_allowed(real_sub) or real_sub in visited_dirs:
-                                continue
-                            visited_dirs.add(real_sub)
+                        try:
+                            real_sub = sub_p.resolve()
+                        except (OSError, RuntimeError):
+                            continue
+                        # 정션도 포함해 모든 디렉터리를 정규화하여 순환·중복 방문 차단.
+                        if not permissions.is_path_allowed(real_sub) or real_sub in visited_dirs:
+                            continue
+                        visited_dirs.add(real_sub)
                         subdirs.append(sub_p)
                         continue
 
@@ -180,9 +179,6 @@ def _build_subfolder_index(
                         if len(stem0) >= 2:
                             by_stem[_norm_filename(stem0)].append(p)
 
-                    if len(files) >= max_files:
-                        break
-
                 for sd in reversed(sorted(subdirs, key=lambda x: x.name.lower())):
                     stack.append(sd)
         except OSError:
@@ -202,9 +198,8 @@ def _build_subfolder_index(
 class FileResolver:
     """허용된 폴더 및 모든 하위 디렉터리에 대해 파일명 색인 검색을 수행한다."""
 
-    def __init__(self, permissions: PermissionManager, max_files: int = 300000):
+    def __init__(self, permissions: PermissionManager):
         self.permissions = permissions
-        self.max_files = max_files
         self._index: _SubfolderIndex | None = None
 
     def _get_index(self, force_refresh: bool = False) -> _SubfolderIndex:
@@ -216,7 +211,7 @@ class FileResolver:
             if not force_refresh and cached is not None and (time.monotonic() - cached.built_at) < 8.0:
                 self._index = cached
                 return cached
-        built = _build_subfolder_index(roots, self.permissions, self.max_files)
+        built = _build_subfolder_index(roots, self.permissions)
         with _INDEX_CACHE_LOCK:
             _INDEX_CACHE[roots] = built
         self._index = built

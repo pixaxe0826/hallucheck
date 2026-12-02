@@ -16,6 +16,12 @@ from .config import ROOT, is_frozen
 
 def find_claude_config_paths() -> list[Path]:
     """시스템에서 사용 중이거나 생성 가능한 Claude Desktop 설정 파일 경로들을 반환한다."""
+    if sys.platform == "darwin":
+        return [Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"]
+    if sys.platform != "win32":
+        xdg = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+        base = xdg if xdg.is_absolute() else Path.home() / ".config"
+        return [base / "Claude" / "claude_desktop_config.json"]
     paths: list[Path] = []
     local_app = os.environ.get("LOCALAPPDATA")
     roaming_app = os.environ.get("APPDATA")
@@ -32,10 +38,8 @@ def find_claude_config_paths() -> list[Path]:
     # 2) 기본 Roaming 설치 경로 (%APPDATA%\Claude\claude_desktop_config.json)
     if roaming_app:
         paths.append(Path(roaming_app) / "Claude" / "claude_desktop_config.json")
-    elif sys.platform == "darwin":
-        paths.append(Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json")
     else:
-        paths.append(Path.home() / ".config" / "Claude" / "claude_desktop_config.json")
+        paths.append(Path.home() / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json")
 
     # 중복 제거
     dedup: list[Path] = []

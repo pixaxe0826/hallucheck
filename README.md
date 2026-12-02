@@ -16,6 +16,45 @@ Claude·ChatGPT 등 **AI의 답변이 실제 근거와 일치하는지** 검증�
 
 ---
 
+## macOS · Linux 설치와 실행
+
+Windows 외에 **macOS Apple Silicon(arm64) / Intel(x64), Linux x64**를 지원합니다.
+[Actions의 Build & Check Desktop Apps](https://github.com/pixaxe0826/hallucheck/actions/workflows/release.yml)에서
+플랫폼별 테스트·GUI 통합 검사·네이티브 빌드·패키징 자체 검사·MCP stdio 초기화 검사 후 아티팩트를 생성합니다.
+태그 릴리스에는 `hallucheck.exe`, `hallucheck-macos-arm64.tar.gz`,
+`hallucheck-macos-x64.tar.gz`, `hallucheck-linux-x64.tar.gz`가 함께 첨부됩니다.
+
+```bash
+# macOS: 자신의 CPU에 맞는 압축 파일 해제 후 앱 실행
+tar -xzf hallucheck-macos-arm64.tar.gz
+open hallucheck.app
+# CLI / MCP 등록은 앱 내부 실행파일 사용 (앱을 최종 설치 위치로 옮긴 뒤 등록)
+./hallucheck.app/Contents/MacOS/hallucheck --install-claude
+
+# Linux (Ubuntu/Debian): 클립보드 및 한글 글꼴
+sudo apt-get install xclip fonts-noto-cjk
+# Wayland를 사용한다면: sudo apt-get install wl-clipboard
+tar -xzf hallucheck-linux-x64.tar.gz
+./hallucheck --overlay
+```
+
+- macOS 앱은 **ad-hoc 서명**이며 Apple Developer ID 서명·공증은 포함하지 않습니다. 다운로드한 앱은 시스템의 실행 허용 절차가 필요할 수 있습니다.
+- macOS `--hotkey`는 시스템 설정에서 앱/터미널의 **입력 모니터링·손쉬운 사용 권한**이 필요할 수 있습니다.
+- Linux `--hotkey`는 X11에서 지원합니다. **Wayland**에서는 데스크톱의 사용자 지정 단축키에 `hallucheck --local --clipboard` 또는 `hallucheck --clipboard`를 등록하세요. 클립보드와 수동 검증은 Wayland에서도 지원합니다. 전역 단축키의 OS 제약은 [pynput 문서](https://pynput.readthedocs.io/en/stable/limitations.html)를 따릅니다.
+- Linux에는 공식 Claude Desktop 배포를 전제하지 않습니다. `--install-claude`는 호환 클라이언트용 `$XDG_CONFIG_HOME/Claude/claude_desktop_config.json`(기본 `~/.config/Claude/`)을 생성합니다.
+- 패키지의 설정·기록은 macOS `~/Library/Application Support/hallucheck`, Linux `$XDG_DATA_HOME/hallucheck`(기본 `~/.local/share/hallucheck`)에 저장됩니다. Windows의 기존 경로와 `.env` 인접 포터블 모드는 유지합니다.
+- 소스 실행은 Python 3.12와 Tk가 필요합니다. Ubuntu/Debian은 `python3-tk`, macOS는 Tk가 포함된 Python 배포를 사용하세요. `python -m pip install -r requirements.txt` 후 `python -m hallucheck --overlay`로 실행합니다.
+
+### 승인 폴더 전체 색인
+
+승인된 세션/1회 폴더의 하위 파일 색인에서 **300,000개 상한을 제거**했습니다.
+파일 개수와 깊이에 따른 중단 없이 탐색하고, 겹치는 승인 루트·심볼릭 링크·Windows 정션은
+실제 경로로 중복 방문과 순환을 차단합니다. 색인은 메모리에 보관하므로 큰 트리는 시간과 메모리가 더 필요합니다.
+기존 보안·대상 정책(민감 파일, `.git`·`node_modules`·가상환경 등 의존성/캐시 폴더,
+바이너리/미디어 제외, 허용 폴더 밖 링크 차단, 클라우드 전용 파일 내용 읽기 차단)은 유지됩니다.
+
+---
+
 ## 🧭 동적 모델 라우팅 & OpenAI · Gemini 멀티 백엔드
 
 검증 건마다 무조건 무거운 모델을 부르지 않고, **표준/라우터 모델(`gpt-6.1-terra` 또는 `gemini-2.5-flash`)이 먼저 검증 대상의 복잡도와 원본 크기를 판단해** 최적의 모델을 호출합니다.
@@ -134,12 +173,19 @@ python -m hallucheck "검증할 답변 텍스트"
 - OneDrive 등의 '온라인 전용(미다운로드)' 클라우드 파일은 의도치 않은 자동 다운로드를 막기 위해 건너뜁니다.
 - `--deterministic` 옵션을 쓰면 파일 내용이 외부 API로 전혀 전송되지 않고 100% 로컬에서만 검사합니다.
 
-## 테스트 및 단일 EXE 직접 빌드
+## 테스트 및 네이티브 실행파일 직접 빌드
 
 ```powershell
 # 전체 단위·통합 테스트
 python -m unittest discover tests -v
 
-# 단일 실행파일(dist/hallucheck.exe) 빌드 + 자체 무결성 점검(--self-test)
+# 현재 OS용 빌드 + GUI 자체 검사(--self-test) + MCP stdio 검사
+python -m pip install pyinstaller
 python build_exe.py
 ```
+
+빌드는 대상 OS에서 실행해야 합니다. Windows는 `dist/hallucheck.exe`, macOS는
+`dist/hallucheck.app`와 CPU별 `.tar.gz`, Linux는 `dist/hallucheck`와 `.tar.gz`를 생성합니다.
+화면 없는 Linux 빌드/테스트는 Xvfb와 xclip 설치 후 `xvfb-run -a python build_exe.py` /
+`xvfb-run -a python -B -m unittest discover tests -v`를 사용하세요.
+macOS 앱은 [PyInstaller 권장 방식](https://pyinstaller.org/en/stable/usage.html#building-macos-app-bundles)에 맞춰 onedir 번들로 만듭니다.

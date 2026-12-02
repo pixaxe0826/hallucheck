@@ -77,19 +77,32 @@ def set_clipboard_text(text: str, retries: int = 5) -> None:
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalUnlock.argtypes = [wt.HGLOBAL]
 
+    # NULL 소유자로 EmptyClipboard를 호출하면 SetClipboardData가 실패할 수 있다.
+    # 콘솔이 없는 EXE에서도 유효한 소유자를 보장하는 숨김 메시지 창을 사용한다.
+    user32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                      wt.HWND, wt.HMENU, wt.HINSTANCE, ctypes.c_void_p]
+    user32.CreateWindowExW.restype = wt.HWND
+    user32.DestroyWindow.argtypes = [wt.HWND]
+    owner = user32.CreateWindowExW(0, "STATIC", "hallucheck clipboard", 0, 0, 0, 0, 0, -3, None, None, None)
+    if not owner:
+        raise RuntimeError("클립보드 소유자 창 생성 실패")
+
     normalized = text.replace("\r\n", "\n").replace("\n", "\r\n")
     raw = normalized.encode("utf-16-le") + b"\x00\x00"
 
     for _ in range(retries):
-        if user32.OpenClipboard(None):
+        if user32.OpenClipboard(owner):
             break
         time.sleep(0.1)
     else:
+        user32.DestroyWindow(owner)
         raise RuntimeError("클립보드를 열 수 없습니다.")
 
     h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
     if not h_mem:
         user32.CloseClipboard()
+        user32.DestroyWindow(owner)
         raise MemoryError("클립보드 메모리 할당 실패")
     try:
         ptr = kernel32.GlobalLock(h_mem)
@@ -107,6 +120,7 @@ def set_clipboard_text(text: str, retries: int = 5) -> None:
         # SetClipboardData 성공 이후에는 OS가 h_mem 소유권을 가짐 (GlobalFree 호출 금지)
     finally:
         user32.CloseClipboard()
+        user32.DestroyWindow(owner)
 
 
 def listen_hotkey(hotkey: str, callback: Callable[[], None]) -> None:

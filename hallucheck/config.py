@@ -18,8 +18,14 @@ def resolve_data_root() -> Path:
         exe_dir = Path(sys.executable).resolve().parent
         if (exe_dir / ".env").exists():
             return exe_dir
-        local_app = os.environ.get("LOCALAPPDATA")
-        base = Path(local_app) if local_app else (Path.home() / "AppData" / "Local")
+        if sys.platform == "darwin":
+            base = Path.home() / "Library" / "Application Support"
+        elif sys.platform == "win32":
+            local_app = os.environ.get("LOCALAPPDATA")
+            base = Path(local_app) if local_app else (Path.home() / "AppData" / "Local")
+        else:
+            xdg = Path(os.environ.get("XDG_DATA_HOME", ""))
+            base = xdg if xdg.is_absolute() else Path.home() / ".local" / "share"
         return base / "hallucheck"
     return Path(__file__).resolve().parent.parent
 

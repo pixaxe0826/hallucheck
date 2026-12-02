@@ -316,6 +316,7 @@ class TestGeminiBackendAndSettingsDialog(unittest.TestCase):
             with (
                 patch.object(sys_mod := __import__("sys"), "frozen", True, create=True),
                 patch.object(sys_mod, "executable", str(fake_exe)),
+                patch.object(sys_mod, "platform", "win32"),
                 patch.dict(os.environ, {"LOCALAPPDATA": str(fake_localapp)}, clear=False),
             ):
                 # 1) 기본은 %LOCALAPPDATA%/hallucheck 사용 (바탕화면/다운로드 폴더 오염 방지)

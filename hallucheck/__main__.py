@@ -58,6 +58,8 @@ def _run_self_test() -> int:
     from . import mcp_server  # noqa: F401
     from .overlay import OverlayApp
     from .settings_dialog import SettingsDialog
+    if sys.platform != "win32":
+        from pynput import keyboard, mouse  # noqa: F401 -- 패키징된 OS 백엔드 포함 확인
 
     with tempfile.TemporaryDirectory() as tmp:
         env_p = Path(tmp) / ".env"
@@ -80,7 +82,7 @@ def check_and_report(text: str, settings: Settings, mock: bool, open_browser: bo
     print(f"\n📄 리포트: {path}")
     if copy_prompt:
         from .feedback_prompt import build_web_feedback_prompt
-        from .winutil import set_clipboard_text
+        from .desktop import set_clipboard_text
         set_clipboard_text(build_web_feedback_prompt(report))
         print("📋 재검토용 피드백 프롬프트가 클립보드에 복사되었습니다.")
     if open_browser:
@@ -102,7 +104,7 @@ def local_check_and_report(
     print(f"\n📄 로컬 검증 리포트: {path}")
     if copy_prompt:
         from .feedback_prompt import build_local_feedback_prompt
-        from .winutil import set_clipboard_text
+        from .desktop import set_clipboard_text
         set_clipboard_text(build_local_feedback_prompt(report))
         print("📋 구현 세션 전달용 피드백 프롬프트가 클립보드에 복사되었습니다.")
     if open_browser:
@@ -111,8 +113,7 @@ def local_check_and_report(
 
 
 def hotkey_mode(settings: Settings, mock: bool, deterministic: bool, open_browser: bool) -> None:
-    from .winutil import get_clipboard_text, listen_hotkeys
-    import winsound
+    from .desktop import get_clipboard_text, listen_hotkeys, notify
 
     busy = threading.Lock()
     session_perms = PermissionManager(allow_prompt=True, state_file=default_permissions_file(settings.report_dir))
@@ -135,7 +136,7 @@ def hotkey_mode(settings: Settings, mock: bool, deterministic: bool, open_browse
 
             def job() -> None:
                 try:
-                    winsound.MessageBeep(winsound.MB_OK)
+                    notify("ok")
                     mode_name = "로컬 인용 검증" if is_local else "웹 환각 검증"
                     print(f"\n🔎 {mode_name} 시작 ({len(text)}자): {text[:60]!r}...")
                     if is_local:
@@ -148,14 +149,14 @@ def hotkey_mode(settings: Settings, mock: bool, deterministic: bool, open_browse
                         )
                     else:
                         check_and_report(text, settings, mock, open_browser)
-                    winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                    notify("done")
                 except Exception as e:
                     print(f"❌ 검증 실패: {e}")
-                    winsound.MessageBeep(winsound.MB_ICONHAND)
+                    notify("error")
                 finally:
                     busy.release()
 
-            threading.Thread(target=job, daemon=True).start()
+            job()  # Tk/Cocoa 승인 창은 메인 스레드에서 실행
 
         return on_hotkey
 
@@ -195,9 +196,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--history", action="store_true", help="저장된 이전 검증 기록 목록 출력")
     p.add_argument("--settings", action="store_true", help="API 키 · 검증 모델 · 화면 크기 GUI 설정창 열기")
     p.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--permission-dialog", nargs=2, type=Path, help=argparse.SUPPRESS)
 
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     args = p.parse_args(raw_argv)
+
+    if args.permission_dialog:
+        from .permissions import run_permission_dialog
+        return run_permission_dialog(*args.permission_dialog)
 
     if args.self_test:
         return _run_self_test()
@@ -254,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.file:
         text = args.file.read_text(encoding="utf-8")
     elif args.clipboard:
-        from .winutil import get_clipboard_text
+        from .desktop import get_clipboard_text
         text = get_clipboard_text()
     elif args.text:
         text = args.text

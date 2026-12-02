@@ -2,3 +2,4 @@ openai>=2.0
 google-genai>=1.0
 pymupdf>=1.24
 mcp>=2.0
+pynput>=1.7.7,<2; sys_platform != "win32"

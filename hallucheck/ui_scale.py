@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,8 @@ UI_ZOOM_CHOICES: list[tuple[str, str]] = [
 
 def enable_high_dpi() -> None:
     """Windows Per-Monitor DPI Awareness V2 활성화 (선명한 폰트 렌더링 보장)."""
+    if sys.platform != "win32":
+        return
     try:
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         return
@@ -40,8 +43,14 @@ def enable_high_dpi() -> None:
         pass
 
 
-def get_work_area() -> tuple[int, int, int, int]:
+def get_work_area(root: Any = None) -> tuple[int, int, int, int]:
     """주 모니터의 작업표시줄을 제외한 영역 (left, top, right, bottom) 픽셀 좌표 반환."""
+    if sys.platform != "win32":
+        import tkinter as tk
+        root = root if root is not None else tk._default_root
+        if root is not None:
+            return (0, 0, int(root.winfo_screenwidth()), int(root.winfo_screenheight()))
+        return 0, 0, 1920, 1080
     rect = wt.RECT()
     try:
         if ctypes.windll.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
@@ -124,7 +133,12 @@ class UIScale:
 
     def font(self, base_px: float, bold: bool = False, mono: bool = False) -> tuple[Any, ...]:
         """Tkinter 음수 폰트 크기(-픽셀)를 사용해 OS/Tk 내부 스케일 편차 없이 정확한 픽셀 높이로 렌더링."""
-        family = "Consolas" if mono else "Malgun Gothic"
+        if sys.platform == "darwin":
+            family = "Menlo" if mono else "Apple SD Gothic Neo"
+        elif sys.platform == "win32":
+            family = "Consolas" if mono else "Malgun Gothic"
+        else:
+            family = "DejaVu Sans Mono" if mono else "Noto Sans CJK KR"
         px_h = -self.px(base_px)
         return (family, px_h, "bold") if bold else (family, px_h)
 

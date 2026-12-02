@@ -17,17 +17,18 @@ from urllib.parse import unquote, urlparse
 from .documents import SUPPORTED_EXTS, LocatorSpec
 
 EXT_PATTERN = "|".join(sorted((e.lstrip(".") for e in SUPPORTED_EXTS), key=len, reverse=True))
+FILE_END_RE = r"\.(?:" + EXT_PATTERN + r")(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9_])"
 
 # 평문용 파일 토큰: 공백 미포함(영어 문장 단어 삼킴 방지!), 다중 점 확장자(.ko.md 등) 지원
 BARE_FILE_RE = (
-    r"(?:[A-Za-z]:[\\/][^\s`\"'<>|()*?]+?\.(?:" + EXT_PATTERN + r")"
-    r"|[A-Za-z0-9가-힣_][A-Za-z0-9가-힣_\-./\\]*?\.(?:" + EXT_PATTERN + r"))"
+    r"(?:(?:[A-Za-z]:[\\/]|/)[^\s`\"'<>|(),;*?]+?" + FILE_END_RE
+    + r"|[A-Za-z0-9가-힣_.][A-Za-z0-9가-힣_\-./\\]*?" + FILE_END_RE + r")"
 )
 
 # 백틱/라벨 내부용 파일 토큰: 공백이 섞인 한글 문서명(예: `사업 계획서 최종.hwpx`)도 허용하되 최대 50자
 SPACED_FILE_RE = (
-    r"(?:[A-Za-z]:[\\/][^\n\r`\"'<>|()*?]{1,80}?\.(?:" + EXT_PATTERN + r")"
-    r"|[A-Za-z0-9가-힣_][A-Za-z0-9가-힣_\- ./\\()]{0,50}?\.(?:" + EXT_PATTERN + r"))"
+    r"(?:(?:[A-Za-z]:[\\/]|/)[^\n\r`\"'<>|(),;*?]{1,4096}?" + FILE_END_RE
+    + r"|[A-Za-z0-9가-힣_.][A-Za-z0-9가-힣_\- ./\\()]{0,50}?" + FILE_END_RE + r")"
 )
 
 ANCHOR_PART_RE = r"(?:#L\d+(?:-L?\d+)?|#page=\d+|:\d+(?:-\d+)?)"

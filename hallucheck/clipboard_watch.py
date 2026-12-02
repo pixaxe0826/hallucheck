@@ -8,14 +8,13 @@
 """
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import re
 import time
 from dataclasses import dataclass
 
 from .citations import parse_citations_regex
-from .winutil import get_clipboard_text
+from .desktop import get_clipboard_text, get_clipboard_sequence_number
 
 AUTO_MODES = (
     "local_auto",       # 로컬 인용이 있으면 즉시 자동 검증, 일반 답변은 원클릭 대기 (기본·추천: API 오남용 방지)
@@ -36,14 +35,6 @@ class ClipboardCandidate:
     citation_count: int
     recommended_action: str     # "run_local" | "run_web" | "prompt_manual" | "ignore"
     reason: str
-
-
-def get_clipboard_sequence_number() -> int:
-    """클립보드를 열지 않고 Windows 커널 시퀀스 번호만 즉시 조회한다."""
-    try:
-        return int(ctypes.windll.user32.GetClipboardSequenceNumber())
-    except Exception:
-        return 0
 
 
 def text_digest(text: str) -> str:
@@ -117,13 +108,17 @@ class ClipboardTracker:
         self._seq_fn = seq_fn
         self._read_fn = read_fn
         self._debounce_sec = debounce_sec
-        self._last_seq: int = self._seq_fn()
+        self._last_seq: int = 0
+        self.reset_baseline()
         self._pending_seq: int | None = None
         self._pending_since: float = 0.0
         self._last_digest: str = ""
 
     def reset_baseline(self) -> None:
-        self._last_seq = self._seq_fn()
+        try:
+            self._last_seq = self._seq_fn()
+        except (RuntimeError, OSError):
+            pass
         self._pending_seq = None
 
     def mark_processed(self, digest: str) -> None:
@@ -132,7 +127,10 @@ class ClipboardTracker:
     def poll(self, now: float | None = None) -> str | None:
         """주기적으로(예: 150ms마다) 호출. 새 텍스트가 안정화되면 문자열을 반환하고, 아니면 None."""
         now = time.monotonic() if now is None else now
-        cur_seq = self._seq_fn()
+        try:
+            cur_seq = self._seq_fn()
+        except (RuntimeError, OSError):
+            return None
         if cur_seq != self._last_seq:
             if self._pending_seq != cur_seq:
                 self._pending_seq = cur_seq

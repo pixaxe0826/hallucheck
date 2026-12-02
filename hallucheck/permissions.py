@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -225,6 +227,38 @@ def windows_permission_dialog(
     return result
 
 
+def folder_permission_dialog(
+    file_refs: list[str], candidate_folder: Path | None = None, reason: str = "",
+) -> PromptDecision:
+    """Cocoa/Tk가 MCP 작업 스레드에서 생성되지 않도록 별도 프로세스로 실행."""
+    if sys.platform != "darwin":
+        return windows_permission_dialog(file_refs, candidate_folder, reason)
+    from .config import is_frozen
+    with tempfile.TemporaryDirectory(prefix="hallucheck-permission-") as tmp:
+        request, response = Path(tmp) / "request.json", Path(tmp) / "response.json"
+        request.write_text(json.dumps({
+            "file_refs": file_refs, "candidate_folder": str(candidate_folder) if candidate_folder else None,
+            "reason": reason,
+        }), encoding="utf-8")
+        command = [sys.executable]
+        if not is_frozen():
+            command.extend(["-m", "hallucheck"])
+        subprocess.run(command + ["--permission-dialog", str(request), str(response)], check=True, timeout=150)
+        result = json.loads(response.read_text(encoding="utf-8"))
+        return PromptDecision([Path(p) for p in result["approved_folders"]], result["scope"])
+
+
+def run_permission_dialog(request: Path, response: Path) -> int:
+    data = json.loads(request.read_text(encoding="utf-8"))
+    decision = windows_permission_dialog(
+        data["file_refs"], Path(data["candidate_folder"]) if data["candidate_folder"] else None, data["reason"],
+    )
+    response.write_text(json.dumps({
+        "approved_folders": [str(p) for p in decision.approved_folders], "scope": decision.scope,
+    }), encoding="utf-8")
+    return 0
+
+
 def default_permissions_file(report_dir: Path) -> Path:
     return report_dir / ".allowed_folders.json"
 
@@ -244,7 +278,7 @@ class PermissionManager:
         self._lock = threading.RLock()
         self._grants: dict[Path, str] = {}  # resolved folder -> "once" | "session"
         self.allow_prompt = allow_prompt
-        self.prompt_fn: PromptCallback = prompt_fn or windows_permission_dialog
+        self.prompt_fn: PromptCallback = prompt_fn or folder_permission_dialog
         self._state_file = state_file
         self._last_loaded_mtime: float = 0.0
         if self._state_file is not None:
