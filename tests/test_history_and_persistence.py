@@ -116,9 +116,16 @@ class HistoryAndPersistenceTests(unittest.TestCase):
                 self.assertEqual(len(app._history_entries), 2)
                 self.assertIn("(2)", app.history_btn.cget("text"))
 
-                # 서랍 열기 → 과거 기록 각각 불러오기 → 카드 및 피드백 프롬프트 복원 확인
+                # 서랍 열기 전/중/후 Y 좌표 비교: 닫았을 때 빈 여백 없이 원래 위치로 완전히 올라붙는지 검증!
+                app.root.update()
+                y_before = app.status_lbl.winfo_y()
+                self.assertGreater(y_before, 0)
+
                 app.toggle_history_drawer()
                 self.assertTrue(app._history_open)
+                app.root.update()
+                y_open = app.status_lbl.winfo_y()
+                self.assertGreater(y_open, y_before + 80)
 
                 self.assertTrue(app.load_history_at(0))
                 self.assertGreaterEqual(len(app.cards_frame.winfo_children()), 1)
@@ -126,6 +133,13 @@ class HistoryAndPersistenceTests(unittest.TestCase):
 
                 self.assertTrue(app.load_history_at(1))
                 self.assertGreaterEqual(len(app.cards_frame.winfo_children()), 1)
+
+                # 서랍 닫기 → 중간 빈 공간 없이 y 좌표가 열기 전과 1px 오차도 없이 정확히 일치해야 함!
+                app.toggle_history_drawer()
+                self.assertFalse(app._history_open)
+                app.root.update()
+                y_after_close = app.status_lbl.winfo_y()
+                self.assertEqual(y_after_close, y_before)
 
                 # 기록 1건 삭제 확인
                 self.assertTrue(delete_history_entry(entries[0]))

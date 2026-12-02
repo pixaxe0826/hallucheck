@@ -196,7 +196,8 @@ class OverlayApp:
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._write_heartbeat()
-        self.root.after(150, self._tick)
+        self._closed = False
+        self._after_id: str | None = self.root.after(150, self._tick)
 
     def _read_initial_event_ts(self) -> float:
         ep = event_file_path(self.settings.report_dir)
@@ -380,10 +381,8 @@ class OverlayApp:
         )
         self.perm_status_lbl.pack(fill="x", pady=(3, 0))
 
-        # 접이식 이전 검증 기록(History) 서랍 패널 (기본 숨김, [🕘 기록] 클릭 시 펼쳐짐)
-        self.history_container = tk.Frame(self.main_frame, bg="#ffffff")
-        self.history_container.pack(fill="x")
-        self.history_drawer = tk.Frame(self.history_container, bg="#ffffff", padx=10, pady=6, highlightbackground="#cbd5e1", highlightthickness=1)
+        # 접이식 이전 검증 기록(History) 서랍 패널 (기본 숨김, [🕘 기록] 클릭 시 status_lbl 바로 위에 삽입·제거됨)
+        self.history_drawer = tk.Frame(self.main_frame, bg="#ffffff", padx=10, pady=6, highlightbackground="#cbd5e1", highlightthickness=1)
         h_head = tk.Frame(self.history_drawer, bg="#ffffff")
         h_head.pack(fill="x", pady=(0, 4))
         tk.Label(h_head, text="🕘 이전 검증 기록 (클릭 시 열람)", bg="#ffffff", fg="#1e293b", font=("Malgun Gothic", 8, "bold")).pack(side="left")
@@ -562,10 +561,12 @@ class OverlayApp:
         if self._history_open:
             self.history_drawer.pack_forget()
             self._history_open = False
+            self.main_frame.update_idletasks()
         else:
             self.refresh_history()
-            self.history_drawer.pack(fill="x", pady=(0, 2))
+            self.history_drawer.pack(fill="x", pady=(0, 2), before=self.status_lbl)
             self._history_open = True
+            self.main_frame.update_idletasks()
 
     def load_history_at(self, index: int) -> bool:
         if index < 0 or index >= len(self._history_entries):
@@ -764,7 +765,8 @@ class OverlayApp:
         # 3) 외부(Claude MCP 서버 또는 CLI)에서 생성된 최신 리포트 이벤트 자동 수신
         self._check_external_event()
 
-        self.root.after(150, self._tick)
+        if not self._closed:
+            self._after_id = self.root.after(150, self._tick)
 
     def _check_external_event(self) -> None:
         ep = event_file_path(self.settings.report_dir)
@@ -1229,6 +1231,13 @@ class OverlayApp:
             tbtn.pack(side="right")
 
     def close(self) -> None:
+        self._closed = True
+        if self._after_id is not None:
+            try:
+                self.root.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
         try:
             hb = heartbeat_file_path(self.settings.report_dir)
             if hb.exists():
