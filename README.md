@@ -21,7 +21,8 @@ Claude·ChatGPT 등 **AI의 답변이 실제 근거와 일치하는지** 검증�
 Windows 외에 **macOS Apple Silicon(arm64) / Intel(x64), Linux x64**를 지원합니다.
 배포 빌드 기준은 macOS 15, Ubuntu 24.04(glibc 2.39)이며 다른 OS 버전은 별도 검증하지 않습니다.
 Ubuntu 22.04에서는 배율 변경 중 이모지 라벨 렌더링 충돌이 확인되어 배포 기준에서 제외합니다.
-Intel Mac은 공식 휠을 제공하는 PyMuPDF 1.x를 사용하며, 나머지 플랫폼의 기존 버전 범위는 유지합니다.
+PyMuPDF·cryptography는 CPU에 맞는 공식 바이너리 휠 중 최신 호환 버전을 설치합니다.
+현재 Intel Mac에서는 PyMuPDF 1.x가 선택되며, 소스 빌드된 cryptography와 번들 OpenSSL의 충돌도 방지합니다.
 [Actions의 Build & Check Desktop Apps](https://github.com/pixaxe0826/hallucheck/actions/workflows/release.yml)에서
 플랫폼별 테스트·GUI 통합 검사·네이티브 빌드·패키징 자체 검사·MCP stdio 초기화 검사 후 아티팩트를 생성합니다.
 태그 릴리스에는 `hallucheck.exe`, `hallucheck-macos-arm64.tar.gz`,

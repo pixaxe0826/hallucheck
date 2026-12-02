@@ -44,7 +44,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb xclip python3-tk fonts-noto-cjk
       - name: Install dependencies & PyInstaller
-        run: python -m pip install --only-binary=pymupdf -r requirements.txt pyinstaller
+        run: python -m pip install -r requirements.txt pyinstaller
       - name: Unit and GUI integration tests
         if: runner.os != 'Linux'
         run: python -B -m unittest discover tests -v
