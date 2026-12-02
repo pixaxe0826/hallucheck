@@ -29,10 +29,11 @@ from .feedback_prompt import (
     build_web_feedback_prompt,
     build_web_feedback_prompt_from_dict,
 )
+from .history import HistoryEntry, delete_history_entry, list_history, load_history_payload
 from .local_report import save_local_report
 from .local_verifier import LOCAL_ICON, LOCAL_LABEL, LocalCheckReport, run_local_check
 from .models import ICON as WEB_ICON, LABEL as WEB_LABEL, CheckReport
-from .permissions import PermissionManager, PromptDecision, _looks_suspicious_dir
+from .permissions import PermissionManager, PromptDecision, _looks_suspicious_dir, default_permissions_file
 from .pipeline import make_backend, run_check
 from .report import save_report
 from .winutil import get_clipboard_text, set_clipboard_text
@@ -168,21 +169,29 @@ class OverlayApp:
         self._last_html_path: Path | None = None
         self._latest_feedback_prompt: str = ""
         self._last_copied_text: str = ""
+        self._history_entries: list[HistoryEntry] = []
+        self._history_open: bool = False
         self._last_event_ts: float = self._read_initial_event_ts()
         self._last_hb_write: float = 0.0
 
-        # 메인 Tk 스레드 모달로 연결된 안전한 권한 매니저
-        self.permissions = PermissionManager(allow_prompt=True, prompt_fn=self._threadsafe_permission_prompt)
+        # 메인 Tk 스레드 모달로 연결된 안전한 권한 매니저 (이전 실행에서 허용한 세션 폴더 자동 복원!)
+        self.permissions = PermissionManager(
+            allow_prompt=True,
+            prompt_fn=self._threadsafe_permission_prompt,
+            state_file=default_permissions_file(self.settings.report_dir),
+        )
         self.tracker = ClipboardTracker(debounce_sec=0.18)
 
-        # 상태 변수
-        self.watch_var = tk.BooleanVar(value=True)
+        # 상태 변수 (복사 자동 감시는 기본값 꺼짐!)
+        self.watch_var = tk.BooleanVar(value=self.settings.auto_watch)
         self.auto_expand_var = tk.BooleanVar(value=True)
         self.mode_var = tk.StringVar(value=MODE_CHOICES[0][1])
 
         self._drag_offset = (0, 0)
         self._expanded_width = 430
         self._build_ui()
+        self._refresh_perm_label()
+        self.refresh_history()
         self.dock_right()
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -267,6 +276,7 @@ class OverlayApp:
             row1,
             text="복사(📋) 자동 감시",
             variable=self.watch_var,
+            command=self._on_watch_toggled,
             bg="#ffffff",
             font=("Malgun Gothic", 9, "bold"),
             anchor="w",
@@ -293,7 +303,7 @@ class OverlayApp:
         act_row.pack(fill="x")
         tk.Button(
             act_row,
-            text="📎 클립보드 로컬 검증",
+            text="📎 로컬 검증",
             bg="#2563eb",
             fg="#ffffff",
             bd=0,
@@ -302,19 +312,32 @@ class OverlayApp:
             font=("Malgun Gothic", 8, "bold"),
             cursor="hand2",
             command=lambda: self.trigger_manual("local"),
-        ).pack(side="left", padx=(0, 5))
+        ).pack(side="left", padx=(0, 4))
         tk.Button(
             act_row,
             text="🌐 웹 검증",
             bg="#e2e8f0",
             fg="#1e293b",
             bd=0,
-            padx=8,
+            padx=7,
             pady=4,
             font=("Malgun Gothic", 8),
             cursor="hand2",
             command=lambda: self.trigger_manual("web"),
-        ).pack(side="left", padx=(0, 5))
+        ).pack(side="left", padx=(0, 4))
+        self.history_btn = tk.Button(
+            act_row,
+            text="🕘 기록 (0)",
+            bg="#e0e7ff",
+            fg="#3730a3",
+            bd=0,
+            padx=7,
+            pady=4,
+            font=("Malgun Gothic", 8, "bold"),
+            cursor="hand2",
+            command=self.toggle_history_drawer,
+        )
+        self.history_btn.pack(side="left", padx=(0, 4))
         self.open_rep_btn = tk.Button(
             act_row,
             text="📄 전체창",
@@ -357,12 +380,53 @@ class OverlayApp:
         )
         self.perm_status_lbl.pack(fill="x", pady=(3, 0))
 
+        # 접이식 이전 검증 기록(History) 서랍 패널 (기본 숨김, [🕘 기록] 클릭 시 펼쳐짐)
+        self.history_container = tk.Frame(self.main_frame, bg="#ffffff")
+        self.history_container.pack(fill="x")
+        self.history_drawer = tk.Frame(self.history_container, bg="#ffffff", padx=10, pady=6, highlightbackground="#cbd5e1", highlightthickness=1)
+        h_head = tk.Frame(self.history_drawer, bg="#ffffff")
+        h_head.pack(fill="x", pady=(0, 4))
+        tk.Label(h_head, text="🕘 이전 검증 기록 (클릭 시 열람)", bg="#ffffff", fg="#1e293b", font=("Malgun Gothic", 8, "bold")).pack(side="left")
+        hbtn = {"bd": 0, "padx": 6, "pady": 1, "font": ("Malgun Gothic", 8), "cursor": "hand2"}
+        tk.Button(h_head, text="닫기 ▴", bg="#f1f5f9", fg="#475569", command=self.toggle_history_drawer, **hbtn).pack(side="right")
+        tk.Button(h_head, text="🗑️ 삭제", bg="#fee2e2", fg="#991b1b", command=self._delete_selected_history, **hbtn).pack(side="right", padx=(0, 4))
+        tk.Button(h_head, text="🔄", bg="#f1f5f9", fg="#334155", command=self.refresh_history, **hbtn).pack(side="right", padx=(0, 4))
+
+        h_list_wrap = tk.Frame(self.history_drawer, bg="#ffffff")
+        h_list_wrap.pack(fill="x")
+        h_scroll = ttk.Scrollbar(h_list_wrap, orient="vertical")
+        self.history_listbox = tk.Listbox(
+            h_list_wrap,
+            height=6,
+            font=("Malgun Gothic", 8),
+            bg="#f8fafc",
+            fg="#0f172a",
+            selectbackground="#2563eb",
+            selectforeground="#ffffff",
+            activestyle="none",
+            bd=1,
+            relief="solid",
+            yscrollcommand=h_scroll.set,
+        )
+        h_scroll.config(command=self.history_listbox.yview)
+        self.history_listbox.pack(side="left", fill="x", expand=True)
+        h_scroll.pack(side="right", fill="y")
+        self.history_listbox.bind("<<ListboxSelect>>", self._on_history_selected)
+        self.history_listbox.bind("<Return>", self._on_history_selected)
+
         # 실시간 상태 / 요약 배너
+        init_msg = (
+            "🟢 복사(📋) 자동 감시 켜짐 — 새로 복사하는 답변을 자동 검증합니다."
+            if self.watch_var.get()
+            else "⏸️ 자동 감시 꺼짐 — 답변 복사 후 [📎 로컬 검증]을 누르세요 (자동 검사는 위 체크박스 켜기)."
+        )
+        init_bg = "#eff6ff" if self.watch_var.get() else "#f8fafc"
+        init_fg = "#1e3a8a" if self.watch_var.get() else "#475569"
         self.status_lbl = tk.Label(
             self.main_frame,
-            text="🟢 대기 중 — Claude 앱에서 답변 아래 복사(📋) 아이콘을 누르면 바로 검증합니다.",
-            bg="#eff6ff",
-            fg="#1e3a8a",
+            text=init_msg,
+            bg=init_bg,
+            fg=init_fg,
             font=("Malgun Gothic", 8),
             padx=10,
             pady=7,
@@ -468,6 +532,70 @@ class OverlayApp:
     def _on_mousewheel(self, event: Any) -> None:
         if not self._collapsed:
             self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+    def _on_watch_toggled(self) -> None:
+        if self.watch_var.get():
+            # 켜기 직전 클립보드에 있던 오래된 텍스트가 갑자기 검증되지 않도록 기준 시퀀스 초기화
+            self.tracker.reset_baseline()
+            self.status_lbl.config(
+                text="🟢 복사(📋) 자동 감시 켜짐 — 지금부터 새로 복사하는 답변을 자동 검증합니다.",
+                bg="#eff6ff",
+                fg="#1e3a8a",
+            )
+        else:
+            self.status_lbl.config(
+                text="⏸️ 자동 감시 꺼짐 — 답변 복사 후 [📎 로컬 검증] 또는 [🌐 웹 검증]을 누르세요.",
+                bg="#f8fafc",
+                fg="#475569",
+            )
+
+    # ──────────────────────────── 이전 체크 기록(History) UI ────────────────────────────
+
+    def refresh_history(self) -> None:
+        self._history_entries = list_history(self.settings.report_dir, limit=80)
+        self.history_btn.config(text=f"🕘 기록 ({len(self._history_entries)})")
+        self.history_listbox.delete(0, self.tk.END)
+        for entry in self._history_entries:
+            self.history_listbox.insert(self.tk.END, entry.label_line())
+
+    def toggle_history_drawer(self) -> None:
+        if self._history_open:
+            self.history_drawer.pack_forget()
+            self._history_open = False
+        else:
+            self.refresh_history()
+            self.history_drawer.pack(fill="x", pady=(0, 2))
+            self._history_open = True
+
+    def load_history_at(self, index: int) -> bool:
+        if index < 0 or index >= len(self._history_entries):
+            return False
+        entry = self._history_entries[index]
+        try:
+            raw = load_history_payload(entry)
+        except Exception as e:
+            self.status_lbl.config(text=f"❌ 기록 읽기 실패: {e}", bg="#fef2f2", fg="#991b1b")
+            return False
+        prefix = f"🕘 기록 열람 ({entry.created_at})"
+        if entry.kind == "local":
+            self._render_local_json(raw, entry.html_path, source_prefix=prefix)
+        else:
+            self._render_web_json(raw, entry.html_path, source_prefix=prefix)
+        return True
+
+    def _on_history_selected(self, _event: Any = None) -> None:
+        sel = self.history_listbox.curselection()
+        if sel:
+            self.load_history_at(int(sel[0]))
+
+    def _delete_selected_history(self) -> None:
+        sel = self.history_listbox.curselection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self._history_entries):
+            delete_history_entry(self._history_entries[idx])
+            self.refresh_history()
 
     # ──────────────────────────── 폴더 권한 UI ────────────────────────────
 
@@ -604,9 +732,11 @@ class OverlayApp:
             elif kind == "local_done":
                 report, html_path = payload
                 self._refresh_perm_label()
+                self.refresh_history()
                 self._render_local_report(report, html_path)
             elif kind == "web_done":
                 report, html_path = payload
+                self.refresh_history()
                 self._render_web_report(report, html_path)
 
         # 2) 방식 ②: 클립보드 변화 감지 (복사 버튼 클릭 자동 검증)
@@ -653,6 +783,8 @@ class OverlayApp:
             raw = json.loads(jpath.read_text(encoding="utf-8"))
             if self._collapsed and self.auto_expand_var.get():
                 self.expand()
+            self._refresh_perm_label()
+            self.refresh_history()
             if data.get("kind") == "local":
                 self._render_local_json(raw, hpath)
             else:
@@ -862,7 +994,7 @@ class OverlayApp:
                 file_path=f_path,
             )
 
-    def _render_local_json(self, data: dict, html_path: Path) -> None:
+    def _render_local_json(self, data: dict, html_path: Path, source_prefix: str = "[MCP 수신]") -> None:
         self._set_report_path(html_path)
         self._set_feedback_prompt(build_local_feedback_prompt_from_dict(data))
         items = data.get("items", [])
@@ -873,7 +1005,7 @@ class OverlayApp:
         summary = "  ".join(f"{LOCAL_ICON.get(k, '?')} {LOCAL_LABEL.get(k, k)} {v}" for k, v in counts.items() if v) or "인용 없음"
         bad = counts.get("conflict", 0) + counts.get("location_not_found", 0) + counts.get("file_not_found", 0)
         self.status_lbl.config(
-            text=f"[MCP 수신] {summary}",
+            text=f"{source_prefix} {summary}",
             bg="#fef2f2" if bad else "#f0fdf4",
             fg="#991b1b" if bad else "#166534",
         )
@@ -934,11 +1066,11 @@ class OverlayApp:
                 file_path="",
             )
 
-    def _render_web_json(self, data: dict, html_path: Path) -> None:
+    def _render_web_json(self, data: dict, html_path: Path, source_prefix: str = "[MCP 웹 검증 수신]") -> None:
         self._set_report_path(html_path)
         self._set_feedback_prompt(build_web_feedback_prompt_from_dict(data))
         results = data.get("results", [])
-        self.status_lbl.config(text=f"[MCP 웹 검증 수신] 주장 {len(results)}건 검증 완료", bg="#f0fdf4", fg="#166534")
+        self.status_lbl.config(text=f"{source_prefix} 주장 {len(results)}건 검증 완료", bg="#f0fdf4", fg="#166534")
         self._clear_cards()
         for i, r in enumerate(results, 1):
             v = r.get("verdict", {})

@@ -49,6 +49,7 @@ class Settings:
     terra_model: str = "gpt-6.1-terra"
     sol_model: str = "gpt-6.1-sol"
     dynamic_routing: bool = True
+    auto_watch: bool = False  # 복사 자동 감시 기본값: 꺼짐(False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -72,4 +73,5 @@ class Settings:
             terra_model=terra,
             sol_model=sol,
             dynamic_routing=_env_bool("HC_DYNAMIC_ROUTING", True),
+            auto_watch=_env_bool("HC_AUTO_WATCH", False),
         )

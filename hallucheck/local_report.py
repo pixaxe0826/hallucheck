@@ -233,7 +233,12 @@ function copyFeedbackPrompt(btn){{
 
 def save_local_report(report: LocalCheckReport, report_dir: Path) -> Path:
     report_dir.mkdir(parents=True, exist_ok=True)
-    stem = datetime.now().strftime("local_check_%Y%m%d_%H%M%S")
+    base_stem = datetime.now().strftime("local_check_%Y%m%d_%H%M%S")
+    stem = base_stem
+    seq = 2
+    while (report_dir / f"{stem}.json").exists():
+        stem = f"{base_stem}_{seq}"
+        seq += 1
     html_path = report_dir / f"{stem}.html"
     html_path.write_text(render_local_html(report), encoding="utf-8")
     (report_dir / f"{stem}.json").write_text(

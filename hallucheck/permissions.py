@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -213,18 +214,67 @@ def windows_permission_dialog(
     return result
 
 
+def default_permissions_file(report_dir: Path) -> Path:
+    return report_dir / ".allowed_folders.json"
+
+
 class PermissionManager:
-    """폴더 읽기 권한을 세션/1회 단위로 관리한다."""
+    """폴더 읽기 권한을 영속 세션('session') / 1회('once') 단위로 관리한다.
+    state_file이 지정되면 'session' 권한은 다음 실행(run)에서도 자동으로 유지되며,
+    사용자가 회수(revoke)할 때 파일에서도 즉시 제거된다.
+    """
 
     def __init__(
         self,
         allow_prompt: bool = True,
         prompt_fn: PromptCallback | None = None,
+        state_file: Path | None = None,
     ):
         self._lock = threading.RLock()
         self._grants: dict[Path, str] = {}  # resolved folder -> "once" | "session"
         self.allow_prompt = allow_prompt
         self.prompt_fn: PromptCallback = prompt_fn or windows_permission_dialog
+        self._state_file = state_file
+        self._last_loaded_mtime: float = 0.0
+        if self._state_file is not None:
+            self._sync_from_disk()
+
+    def _sync_from_disk(self) -> None:
+        if not self._state_file or not self._state_file.exists():
+            return
+        try:
+            mt = self._state_file.stat().st_mtime
+            if mt <= self._last_loaded_mtime:
+                return
+            self._last_loaded_mtime = mt
+            data = json.loads(self._state_file.read_text(encoding="utf-8"))
+            folders = data.get("session_folders", []) if isinstance(data, dict) else []
+            with self._lock:
+                # 기존 1회용('once') 권한은 보존하고, 디스크의 'session' 목록으로 동기화
+                once_dirs = {p: "once" for p, sc in self._grants.items() if sc == "once"}
+                self._grants = dict(once_dirs)
+                for raw in folders:
+                    p = Path(str(raw)).expanduser()
+                    try:
+                        rp = p.resolve()
+                        if rp.is_dir() and not is_sensitive_path(rp):
+                            self._grants[rp] = "session"
+                    except OSError:
+                        continue
+        except Exception:
+            pass
+
+    def _save_persisted_sessions(self) -> None:
+        if not self._state_file:
+            return
+        try:
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            session_dirs = [str(p) for p, sc in sorted(self._grants.items(), key=lambda x: str(x[0])) if sc == "session"]
+            payload = {"session_folders": session_dirs}
+            self._state_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._last_loaded_mtime = self._state_file.stat().st_mtime
+        except OSError:
+            pass
 
     def grant(self, folder: Path | str, scope: str = "once") -> Path:
         if scope not in ("once", "session"):
@@ -238,17 +288,23 @@ class PermissionManager:
             # 이미 session으로 허용된 폴더는 once로 낮추지 않음
             if self._grants.get(resolved) != "session":
                 self._grants[resolved] = scope
+            if scope == "session":
+                self._save_persisted_sessions()
         return resolved
 
     def revoke(self, folder: Path | str) -> bool:
         resolved = Path(folder).expanduser().resolve()
         with self._lock:
-            return self._grants.pop(resolved, None) is not None
+            existed = self._grants.pop(resolved, None) is not None
+            if existed:
+                self._save_persisted_sessions()
+            return existed
 
     def revoke_all(self) -> int:
         with self._lock:
             n = len(self._grants)
             self._grants.clear()
+            self._save_persisted_sessions()
             return n
 
     def consume_once_grants(self) -> None:
@@ -259,14 +315,17 @@ class PermissionManager:
                 del self._grants[p]
 
     def list_grants(self) -> list[FolderGrant]:
+        self._sync_from_disk()
         with self._lock:
             return [FolderGrant(path=p, scope=sc) for p, sc in sorted(self._grants.items(), key=lambda x: str(x[0]))]
 
     def allowed_roots(self) -> list[Path]:
+        self._sync_from_disk()
         with self._lock:
             return list(self._grants.keys())
 
     def is_path_allowed(self, target: Path | str) -> bool:
+        self._sync_from_disk()
         try:
             resolved = Path(target).expanduser().resolve()
         except OSError:

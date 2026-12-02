@@ -26,7 +26,7 @@ from .citations import parse_locator_text
 from .local_report import local_console_summary, save_local_report
 from .local_verifier import run_local_check
 from .overlay import is_overlay_alive, publish_report_event
-from .permissions import PermissionManager
+from .permissions import PermissionManager, default_permissions_file
 from .pipeline import run_check
 from .report import console_summary, save_report
 from .resolver import FileResolver
@@ -48,8 +48,11 @@ mcp = MCPServer(
     instructions=SERVER_INSTRUCTIONS,
 )
 
-# 현재 MCP 프로세스(세션) 동안 유지되는 온디맨드 권한 매니저
-SESSION_PERMISSIONS = PermissionManager(allow_prompt=True)
+# 온디맨드 권한 매니저 ('session' 허용 폴더는 다음 실행에서도 유지됨)
+SESSION_PERMISSIONS = PermissionManager(
+    allow_prompt=True,
+    state_file=default_permissions_file(Settings.from_env().report_dir),
+)
 
 
 @mcp.tool()

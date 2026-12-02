@@ -25,9 +25,10 @@ import webbrowser
 from pathlib import Path
 
 from .config import Settings
+from .history import list_history
 from .local_report import local_console_summary, save_local_report
 from .local_verifier import run_local_check
-from .permissions import PermissionManager
+from .permissions import PermissionManager, default_permissions_file
 from .pipeline import make_backend, run_check
 from .report import console_summary, save_report
 
@@ -83,7 +84,7 @@ def hotkey_mode(settings: Settings, mock: bool, deterministic: bool, open_browse
     import winsound
 
     busy = threading.Lock()
-    session_perms = PermissionManager(allow_prompt=True)
+    session_perms = PermissionManager(allow_prompt=True, state_file=default_permissions_file(settings.report_dir))
 
     def make_handler(is_local: bool):
         def on_hotkey() -> None:
@@ -160,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mock", action="store_true", help="API 호출 없이 가짜 결과로 실행")
     p.add_argument("--no-open", action="store_true", help="브라우저로 리포트를 열지 않음")
     p.add_argument("--copy-prompt", "-p", action="store_true", help="검증 결과를 구현 세션 전달용 프롬프트로 묶어 클립보드에 자동 복사")
+    p.add_argument("--history", action="store_true", help="저장된 이전 검증 기록 목록 출력")
     args = p.parse_args(argv)
 
     if args.mcp:
@@ -178,6 +180,16 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = Settings.from_env()
     open_browser = not args.no_open
+
+    if args.history:
+        entries = list_history(settings.report_dir, limit=30)
+        if not entries:
+            print("저장된 검증 기록이 없습니다.")
+            return 0
+        print(f"🕘 최근 검증 기록 ({len(entries)}건):")
+        for idx, e in enumerate(entries, 1):
+            print(f"{idx:>2}. {e.label_line()}\n      └ {e.html_path}")
+        return 0
 
     if args.overlay:
         from .overlay import OverlayApp
@@ -207,7 +219,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.local:
-            perms = PermissionManager(allow_prompt=not args.no_prompt)
+            perms = PermissionManager(
+                allow_prompt=not args.no_prompt,
+                state_file=default_permissions_file(settings.report_dir),
+            )
             for folder in args.folder:
                 perms.grant(folder, scope="once")
             local_check_and_report(
