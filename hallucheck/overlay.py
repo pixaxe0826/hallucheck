@@ -198,6 +198,9 @@ class OverlayApp:
         self._refresh_perm_label()
         self.refresh_history()
         self.dock_right()
+        # X11은 창이 매핑되기 전에 지정한 alpha를 초기화할 수 있다.
+        self.root.update_idletasks()
+        self.root.attributes("-alpha", self._opacity_pct / 100)
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._write_heartbeat()
