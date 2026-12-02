@@ -9,7 +9,7 @@ from hallucheck.clipboard_watch import ClipboardTracker, classify_clipboard_text
 from hallucheck.config import Settings
 from hallucheck.local_report import save_local_report
 from hallucheck.local_verifier import run_local_check
-from hallucheck.overlay import OverlayApp, event_file_path, is_overlay_alive, publish_report_event
+from hallucheck.overlay import OPACITY_CHOICES, OverlayApp, event_file_path, is_overlay_alive, publish_report_event
 from hallucheck.permissions import PermissionManager
 
 
@@ -80,12 +80,16 @@ class OverlayAndClipboardTests(unittest.TestCase):
                 # 하트비트 파일 생성 확인
                 self.assertTrue(is_overlay_alive(rep_dir))
 
-                # 접기(알약 모드) ↔ 펼치기 동작 확인 + 투명도 순환
+                # 접기(알약 모드) ↔ 펼치기 동작 확인 + 메뉴에서 투명도 선택
                 app.collapse()
                 self.assertTrue(app._collapsed)
                 app.expand()
                 self.assertFalse(app._collapsed)
-                app._cycle_opacity()
+                app.opacity_menu.invoke(OPACITY_CHOICES.index(80))
+                self.assertAlmostEqual(float(app.root.attributes("-alpha")), 0.8)
+                self.assertEqual(app.opacity_var.get(), 80)
+                self.assertTrue(app.settings_btn.cget("image"))
+                self.assertTrue(app.local_btn.cget("image"))
 
                 # 실제 로컬 검증 리포트를 렌더링해 카드 생성 확인
                 perms = PermissionManager(allow_prompt=False)
@@ -113,6 +117,12 @@ class OverlayAndClipboardTests(unittest.TestCase):
 
             # 종료 시 하트비트 파일 정리 확인
             self.assertFalse(is_overlay_alive(rep_dir))
+            restored = OverlayApp(settings=s, mock=True)
+            try:
+                self.assertEqual(restored.opacity_var.get(), 80)
+                self.assertAlmostEqual(float(restored.root.attributes("-alpha")), 0.8)
+            finally:
+                restored.close()
 
 
 if __name__ == "__main__":

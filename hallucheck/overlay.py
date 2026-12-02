@@ -28,6 +28,7 @@ from .feedback_prompt import (
     build_web_feedback_prompt_from_dict,
 )
 from .history import HistoryEntry, delete_history_entry, list_history, load_history_payload
+from .icons import line_icon
 from .local_report import save_local_report
 from .local_verifier import LOCAL_ICON, LOCAL_LABEL, LocalCheckReport, run_local_check
 from .models import ICON as WEB_ICON, LABEL as WEB_LABEL, CheckReport
@@ -68,6 +69,8 @@ MODE_CHOICES = [
     ("local_det_only", "로컬 결정적 전용 (API 비용 0원)"),
     ("all_auto", "모든 답변 자동 (로컬 + 웹 팩트체크)"),
 ]
+
+OPACITY_CHOICES = (100, 96, 90, 80, 70, 60)
 
 
 def event_file_path(report_dir: Path) -> Path:
@@ -138,9 +141,11 @@ class OverlayApp:
         self.root.title("hallucheck 오버레이")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
-        self._opacities = [0.96, 0.84, 1.0]
-        self._opacity_idx = 0
-        self.root.attributes("-alpha", self._opacities[self._opacity_idx])
+        ui_state = load_ui_state(self.settings.report_dir)
+        self._opacity_pct = ui_state.get("opacity_pct", 96)
+        if self._opacity_pct not in OPACITY_CHOICES:
+            self._opacity_pct = 96
+        self.root.attributes("-alpha", self._opacity_pct / 100)
         self.root.configure(bg="#0f172a")
 
         # 해상도 및 DPI 기반 스케일 산출
@@ -161,7 +166,6 @@ class OverlayApp:
         self._last_hb_write: float = 0.0
 
         # 접힌 플로팅 버튼(pill) 드래그 상태 및 이전 저장 좌표 복원
-        ui_state = load_ui_state(self.settings.report_dir)
         if "pill_x" in ui_state and "pill_y" in ui_state:
             try:
                 self._pill_pos: tuple[int, int] | None = (int(ui_state["pill_x"]), int(ui_state["pill_y"]))
@@ -185,6 +189,7 @@ class OverlayApp:
         self.watch_var = tk.BooleanVar(master=self.root, value=self.settings.auto_watch)
         self.auto_expand_var = tk.BooleanVar(master=self.root, value=True)
         self.mode_var = tk.StringVar(master=self.root, value=MODE_CHOICES[0][1])
+        self.opacity_var = tk.IntVar(master=self.root, value=self._opacity_pct)
 
         self._drag_offset = (0, 0)
         left, _, right, _ = get_work_area()
@@ -222,6 +227,10 @@ class OverlayApp:
         ttk = self.ttk
         ui = self.ui
         sidebar_wrap = self._expanded_width - ui.px(30)
+        self._button_icons = {
+            "settings": line_icon(self.root, "sliders", ui.px(16)),
+            "local": line_icon(self.root, "document-check", ui.px(19)),
+        }
 
         # 1) 접힌 상태의 미니 플로팅 알약(pill) 프레임 — 드래그 이동 및 클릭 펼침 모두 지원!
         self.pill_frame = tk.Frame(
@@ -285,13 +294,26 @@ class OverlayApp:
         }
         tk.Button(header, text="✕", command=self.close, **btn_style).pack(side="right", padx=(ui.px(4), 0))
         tk.Button(header, text="» 접기", command=self.collapse, **btn_style).pack(side="right", padx=(ui.px(4), 0))
-        cur_alpha_pct = f"{int(self._opacities[self._opacity_idx] * 100)}%"
-        self.opacity_btn = tk.Button(header, text=cur_alpha_pct, command=self._cycle_opacity, **btn_style)
+        self.opacity_btn = tk.Menubutton(header, text=f"{self._opacity_pct}% ▾", **btn_style)
+        self.opacity_menu = tk.Menu(self.opacity_btn, tearoff=False, font=ui.f_sm)
+        for percent in OPACITY_CHOICES:
+            label = f"{percent}%"
+            if percent == 100:
+                label += " · 불투명"
+            elif percent == 96:
+                label += " · 기본"
+            self.opacity_menu.add_radiobutton(
+                label=label, value=percent, variable=self.opacity_var,
+                command=lambda value=percent: self._set_opacity(value),
+            )
+        self.opacity_btn.config(menu=self.opacity_menu)
         self.opacity_btn.pack(side="right", padx=(ui.px(4), 0))
         tk.Button(header, text="⇥ 고정", command=self.dock_right, **btn_style).pack(side="right", padx=(ui.px(4), 0))
         self.settings_btn = tk.Button(
             header,
-            text="⚙️ 설정",
+            text=" 설정",
+            image=self._button_icons["settings"],
+            compound="left",
             bg="#1d4ed8",
             fg="#ffffff",
             bd=0,
@@ -352,9 +374,11 @@ class OverlayApp:
             command=self._open_full_report,
         )
         self.open_rep_btn.pack(side="right")
-        tk.Button(
+        self.local_btn = tk.Button(
             act_row,
-            text="📎 로컬 검증",
+            text=" 로컬 검증",
+            image=self._button_icons["local"],
+            compound="left",
             bg="#2563eb",
             fg="#ffffff",
             bd=0,
@@ -363,7 +387,8 @@ class OverlayApp:
             font=ui.f_sm_b,
             cursor="hand2",
             command=lambda: self.trigger_manual("local"),
-        ).pack(side="left", padx=(0, ui.px(5)))
+        )
+        self.local_btn.pack(side="left", padx=(0, ui.px(5)))
         tk.Button(
             act_row,
             text="🌐 웹 검증",
@@ -697,11 +722,14 @@ class OverlayApp:
             return
         self.expand()
 
-    def _cycle_opacity(self) -> None:
-        self._opacity_idx = (self._opacity_idx + 1) % len(self._opacities)
-        val = self._opacities[self._opacity_idx]
-        self.root.attributes("-alpha", val)
-        self.opacity_btn.config(text=f"{int(val * 100)}%")
+    def _set_opacity(self, percent: int) -> None:
+        if percent not in OPACITY_CHOICES:
+            return
+        self._opacity_pct = percent
+        self.opacity_var.set(percent)
+        self.root.attributes("-alpha", percent / 100)
+        self.opacity_btn.config(text=f"{percent}% ▾")
+        save_ui_state(self.settings.report_dir, opacity_pct=percent)
 
     def _on_drag_start(self, event: Any) -> None:
         self._drag_offset = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
@@ -1510,7 +1538,7 @@ class OverlayApp:
                 hb.unlink()
         except OSError:
             pass
-        for attr in ("watch_var", "auto_expand_var", "mode_var"):
+        for attr in ("watch_var", "auto_expand_var", "mode_var", "opacity_var"):
             if hasattr(self, attr):
                 delattr(self, attr)
         self.root.destroy()
