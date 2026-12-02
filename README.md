@@ -2,6 +2,11 @@
 
 Claude·ChatGPT 등 **AI의 답변이 실제 근거와 일치하는지** 검증하는 도구입니다.
 
+> ### 📥 Windows 단일 실행파일 다운로드 (Python 설치 불필요!)
+> - **[최신 버전 `hallucheck.exe` 바로 다운로드](https://github.com/pixaxe0826/hallucheck/releases/latest/download/hallucheck.exe)** · [전체 Releases 목록 보기](https://github.com/pixaxe0826/hallucheck/releases)
+> - 다운로드한 **`hallucheck.exe` 하나만 더블클릭**하면 콘솔 창 없이 바로 우측 오버레이 사이드바가 실행됩니다.
+> - 상단 **`⚙️ 설정`** 버튼에서 OpenAI / Gemini API 키 입력, 검증 모델 선택, **`🤖 Claude 앱 연동`** 등록까지 모두 클릭만으로 완료할 수 있습니다 (설정·검증 기록은 `%LOCALAPPDATA%\hallucheck`에 자동 보존되며, 실행파일 옆에 `.env`를 두면 포터블 모드로 동작합니다).
+
 1. **📎 로컬 파일 인용 검증 (`--local` / `Ctrl+Alt+J` / Claude MCP 연동)**
    - 답변에 적힌 `(근거: 파일명, 위치)` 표기를 파싱해 **① 파일 존재 여부 → ② 위치(페이지·줄·섹션·문단·표·함수) 존재 여부 → ③ 원문 내용·인용문·수치·부정어 일치 여부**를 3단계로 대조합니다.
    - 지원 형식: **PDF** (인쇄 쪽 번호 + 실제 페이지 동시 확인), **Markdown**, **코드** (Python AST / 주요 언어 심볼·줄 번호), **HWPX** (한글 개방형 문서: 구역·개요·문단·표·쪽 나눔), **DOCX** (스타일 제목·문단·표·렌더링 쪽 나눔)
@@ -129,8 +134,12 @@ python -m hallucheck "검증할 답변 텍스트"
 - OneDrive 등의 '온라인 전용(미다운로드)' 클라우드 파일은 의도치 않은 자동 다운로드를 막기 위해 건너뜁니다.
 - `--deterministic` 옵션을 쓰면 파일 내용이 외부 API로 전혀 전송되지 않고 100% 로컬에서만 검사합니다.
 
-## 테스트
+## 테스트 및 단일 EXE 직접 빌드
 
 ```powershell
+# 전체 단위·통합 테스트
 python -m unittest discover tests -v
+
+# 단일 실행파일(dist/hallucheck.exe) 빌드 + 자체 무결성 점검(--self-test)
+python build_exe.py
 ```

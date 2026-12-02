@@ -2,10 +2,29 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+
+def is_frozen() -> bool:
+    """PyInstaller 등으로 패키징된 단일 실행파일(.exe) 환경인지 여부."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def resolve_data_root() -> Path:
+    """소스 실행 시에는 프로젝트 루트, 단일 EXE 실행 시에는 포터블(.env 인접) 또는 %LOCALAPPDATA%/hallucheck 반환."""
+    if is_frozen():
+        exe_dir = Path(sys.executable).resolve().parent
+        if (exe_dir / ".env").exists():
+            return exe_dir
+        local_app = os.environ.get("LOCALAPPDATA")
+        base = Path(local_app) if local_app else (Path.home() / "AppData" / "Local")
+        return base / "hallucheck"
+    return Path(__file__).resolve().parent.parent
+
+
+ROOT = resolve_data_root()
 DEFAULT_ENV_PATH = ROOT / ".env"
 
 

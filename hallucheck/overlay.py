@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .clipboard_watch import ClipboardTracker, classify_clipboard_text, text_digest
-from .config import Settings
+from .config import Settings, has_any_llm_api_key
 from .feedback_prompt import (
     build_local_feedback_prompt,
     build_local_feedback_prompt_from_dict,
@@ -466,14 +466,19 @@ class OverlayApp:
         self.history_listbox.bind("<<ListboxSelect>>", self._on_history_selected)
         self.history_listbox.bind("<Return>", self._on_history_selected)
 
-        # 실시간 상태 / 요약 배너
-        init_msg = (
-            "🟢 복사(📋) 자동 감시 켜짐 — 새로 복사하는 답변을 자동 검증합니다."
-            if self.watch_var.get()
-            else "⏸️ 자동 감시 꺼짐 — 답변 복사 후 [📎 로컬 검증]을 누르세요 (자동 검사는 위 체크박스 켜기)."
-        )
-        init_bg = "#eff6ff" if self.watch_var.get() else "#f8fafc"
-        init_fg = "#1e3a8a" if self.watch_var.get() else "#475569"
+        # 실시간 상태 / 요약 배너 (첫 실행 시 API 키 미설정 안내 포함)
+        if not self.mock and not has_any_llm_api_key():
+            init_msg = (
+                "👋 상단 [⚙️ 설정]을 눌러 OpenAI 또는 Gemini API 키를 등록해 주세요 "
+                "(키 없이도 '로컬 결정적 전용' 검증은 바로 사용 가능)."
+            )
+            init_bg, init_fg = "#fffbeb", "#92400e"
+        elif self.watch_var.get():
+            init_msg = "🟢 복사(📋) 자동 감시 켜짐 — 새로 복사하는 답변을 자동 검증합니다."
+            init_bg, init_fg = "#eff6ff", "#1e3a8a"
+        else:
+            init_msg = "⏸️ 자동 감시 꺼짐 — 답변 복사 후 [📎 로컬 검증]을 누르세요 (자동 검사는 위 체크박스 켜기)."
+            init_bg, init_fg = "#f8fafc", "#475569"
         self.status_lbl = tk.Label(
             self.main_frame,
             text=init_msg,

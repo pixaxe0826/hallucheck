@@ -179,13 +179,26 @@ class SettingsDialog:
             font=ui.f_xs,
         ).pack(side="right")
 
-        # 하단 저장 / 닫기 버튼 (먼저 pack하여 작은 해상도에서도 항상 노출 보장)
+        # 하단 저장 / 닫기 / Claude 연동 버튼 (먼저 pack하여 작은 해상도에서도 항상 노출 보장)
         foot = tk.Frame(self.win, bg="#f8fafc", padx=ui.px(16), pady=ui.px(10))
         foot.pack(fill="x", side="bottom")
 
+        tk.Button(
+            foot,
+            text="🤖 Claude 앱 연동",
+            bd=0,
+            bg="#ede9fe",
+            fg="#5b21b6",
+            font=ui.f_xs_b,
+            padx=ui.px(10),
+            pady=ui.px(6),
+            cursor="hand2",
+            command=self._install_claude_from_gui,
+        ).pack(side="left", padx=(0, ui.px(8)))
+
         self.save_status_lbl = tk.Label(
             foot,
-            text="저장 시 .env에 기록되며 재시작 없이 즉시 적용됩니다",
+            text="저장 시 재시작 없이 즉시 적용됩니다",
             bg="#f8fafc",
             fg="#64748b",
             font=ui.f_xs,
@@ -566,6 +579,18 @@ class SettingsDialog:
         if self.on_saved:
             self.on_saved(new_settings)
         return new_settings
+
+    def _install_claude_from_gui(self) -> None:
+        from .claude_setup import install_claude_desktop_config
+
+        try:
+            updated = install_claude_desktop_config()
+            self.save_status_lbl.config(
+                text=f"✅ Claude 설정 {len(updated)}곳 등록 완료! (Claude 재시작 시 적용)",
+                fg="#15803d",
+            )
+        except Exception as e:
+            self.save_status_lbl.config(text=f"❌ Claude 등록 실패: {str(e)[:50]}", fg="#dc2626")
 
     def save_and_close(self) -> None:
         self.save_settings()

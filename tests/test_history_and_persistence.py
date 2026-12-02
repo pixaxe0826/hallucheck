@@ -24,12 +24,12 @@ def _make_settings(tmp: Path) -> Settings:
 
 class HistoryAndPersistenceTests(unittest.TestCase):
     def test_auto_watch_default_is_off_and_toggle_resets_baseline(self) -> None:
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("HC_AUTO_WATCH", None)
-            s = Settings.from_env()
-            self.assertFalse(s.auto_watch)
-
         with tempfile.TemporaryDirectory() as d:
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("HC_AUTO_WATCH", None)
+                s = Settings.from_env(Path(d) / ".env")
+                self.assertFalse(s.auto_watch)
+
             s_tmp = _make_settings(Path(d) / "reports")
             app = OverlayApp(settings=s_tmp, mock=True)
             try:

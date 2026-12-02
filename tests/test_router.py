@@ -43,10 +43,10 @@ class FakeRouterClient:
 
 class RouterTests(unittest.TestCase):
     def test_default_settings_use_gpt6_family(self) -> None:
-        with patch.dict(os.environ, {}, clear=False):
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}, clear=False):
             for k in ("HC_EXTRACT_MODEL", "HC_SEARCH_MODEL", "HC_JUDGE_MODEL", "HC_LUNA_MODEL", "HC_TERRA_MODEL", "HC_SOL_MODEL"):
                 os.environ.pop(k, None)
-            s = Settings.from_env()
+            s = Settings.from_env(Path(d) / ".env")
             self.assertEqual(s.luna_model, "gpt-6-luna")
             self.assertEqual(s.terra_model, "gpt-6.1-terra")
             self.assertEqual(s.sol_model, "gpt-6.1-sol")

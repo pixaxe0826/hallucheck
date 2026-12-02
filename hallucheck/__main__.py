@@ -19,12 +19,14 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import tempfile
 import threading
 import webbrowser
 from pathlib import Path
 
-from .config import Settings
+from .config import Settings, is_frozen
 from .history import list_history
 from .local_report import local_console_summary, save_local_report
 from .local_verifier import run_local_check
@@ -34,11 +36,40 @@ from .report import console_summary, save_report
 
 
 def _utf8_console() -> None:
+    # PyInstaller --windowed(콘솔 숨김) 단일 EXE에서는 stdout/stderr가 None일 수 있으므로 안전 보정
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
+
+
+def _run_self_test() -> int:
+    """단일 EXE 패키징 무결성 검증용 자체 점검 모드."""
+    _utf8_console()
+    import openai  # noqa: F401
+    import pymupdf  # noqa: F401
+    from google import genai  # noqa: F401
+
+    from . import mcp_server  # noqa: F401
+    from .overlay import OverlayApp
+    from .settings_dialog import SettingsDialog
+
+    with tempfile.TemporaryDirectory() as tmp:
+        env_p = Path(tmp) / ".env"
+        rep_d = Path(tmp) / "reports"
+        env_p.write_text(f"HC_REPORT_DIR={rep_d}\n", encoding="utf-8")
+        s = Settings.from_env(env_p)
+        app = OverlayApp(settings=s, mock=True)
+        dlg = SettingsDialog(parent=app.root, env_path=env_p)
+        dlg.close()
+        app.close()
+    print("SELF_TEST_OK")
+    return 0
 
 
 def check_and_report(text: str, settings: Settings, mock: bool, open_browser: bool, copy_prompt: bool = False) -> Path:
@@ -163,7 +194,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--copy-prompt", "-p", action="store_true", help="검증 결과를 구현 세션 전달용 프롬프트로 묶어 클립보드에 자동 복사")
     p.add_argument("--history", action="store_true", help="저장된 이전 검증 기록 목록 출력")
     p.add_argument("--settings", action="store_true", help="API 키 · 검증 모델 · 화면 크기 GUI 설정창 열기")
-    args = p.parse_args(argv)
+    p.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
+
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
+    args = p.parse_args(raw_argv)
+
+    if args.self_test:
+        return _run_self_test()
 
     if args.mcp:
         from .mcp_server import main as mcp_main
@@ -186,6 +223,10 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = Settings.from_env()
     open_browser = not args.no_open
+
+    # 단일 실행파일(hallucheck.exe)을 더블클릭해 인자 없이 실행한 경우 자동으로 오버레이 사이드바 실행!
+    if is_frozen() and len(raw_argv) == 0:
+        args.overlay = True
 
     if args.history:
         entries = list_history(settings.report_dir, limit=30)
@@ -217,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         text = get_clipboard_text()
     elif args.text:
         text = args.text
-    elif not sys.stdin.isatty():
+    elif sys.stdin is not None and not sys.stdin.isatty():
         text = sys.stdin.read()
     else:
         p.print_help()

@@ -10,7 +10,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from hallucheck.config import Settings, get_gemini_api_key, has_any_llm_api_key, load_dotenv, save_env_values
+from hallucheck.claude_setup import build_mcp_server_entry
+from hallucheck.config import (
+    Settings,
+    get_gemini_api_key,
+    has_any_llm_api_key,
+    load_dotenv,
+    resolve_data_root,
+    save_env_values,
+)
 from hallucheck.llm_client import generate_gemini_json, is_gemini_model, normalize_gemini_model_id
 from hallucheck.local_verifier import LocalLLMJudge
 from hallucheck.models import Evidence, Source
@@ -296,6 +304,29 @@ class TestGeminiBackendAndSettingsDialog(unittest.TestCase):
                         dlg.close()
                 finally:
                     app.close()
+
+
+    def test_frozen_exe_data_root_and_claude_mcp_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_exe = Path(tmp) / "bin" / "hallucheck.exe"
+            fake_exe.parent.mkdir(parents=True)
+            fake_exe.write_bytes(b"MZ")
+            fake_localapp = Path(tmp) / "LocalAppData"
+
+            with (
+                patch.object(sys_mod := __import__("sys"), "frozen", True, create=True),
+                patch.object(sys_mod, "executable", str(fake_exe)),
+                patch.dict(os.environ, {"LOCALAPPDATA": str(fake_localapp)}, clear=False),
+            ):
+                # 1) 기본은 %LOCALAPPDATA%/hallucheck 사용 (바탕화면/다운로드 폴더 오염 방지)
+                self.assertEqual(resolve_data_root(), fake_localapp / "hallucheck")
+                # 2) EXE 옆에 .env가 있으면 포터블 모드로 동작
+                (fake_exe.parent / ".env").write_text("HC_AUTO_WATCH=false\n", encoding="utf-8")
+                self.assertEqual(resolve_data_root(), fake_exe.parent)
+                # 3) Claude MCP 설정은 Python 없이 hallucheck.exe --mcp 를 직접 가리켜야 함
+                mcp_entry = build_mcp_server_entry()
+                self.assertEqual(mcp_entry["command"], str(fake_exe.resolve()))
+                self.assertEqual(mcp_entry["args"], ["--mcp"])
 
 
 if __name__ == "__main__":

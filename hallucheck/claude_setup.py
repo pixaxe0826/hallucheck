@@ -11,7 +11,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from .config import ROOT
+from .config import ROOT, is_frozen
 
 
 def find_claude_config_paths() -> list[Path]:
@@ -46,6 +46,15 @@ def find_claude_config_paths() -> list[Path]:
 
 
 def build_mcp_server_entry(python_exe: str | None = None, repo_root: Path = ROOT) -> dict:
+    if python_exe is None and is_frozen():
+        exe_path = str(Path(sys.executable).resolve())
+        return {
+            "command": exe_path,
+            "args": ["--mcp"],
+            "env": {
+                "PYTHONIOENCODING": "utf-8",
+            },
+        }
     py = python_exe or sys.executable
     root_str = str(repo_root.resolve())
     return {

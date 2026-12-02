@@ -3,3 +3,6 @@ reports/
 __pycache__/
 *.pyc
 *.lnk
+build/
+dist/
+*.spec
