@@ -2,10 +2,10 @@
 
 1단: 정규식 파서 (결정적·무료·즉시)
   - `(근거: 계약서.pdf, 3페이지)`, `[출처: spec.md 10~20행]`, `근거: app.py#L10-L20`
+  - 괄호 내 다중 파일 병렬 인용: ``(`A.ko.md`, `B.ko.md`)`` → 각각 독립 인용으로 분리
   - Markdown file 링크 `[계약서](file:///C:/Docs/계약서.pdf#page=12)`
   - 인라인 경로+줄 `` `hallucheck/winutil.py:17-33` ``, `` `winutil.py`의 `parse_hotkey` 함수 ``
   - `` `보고서.hwpx`의 '2. 예산' 항목 ``, `(예산안.docx, 표 1)`
-2단: 정규식으로 잡히지 않는 자유 서술식 인용이 있을 때 선택적으로 LLM 보조 파서 사용
 """
 from __future__ import annotations
 
@@ -18,12 +18,19 @@ from .documents import SUPPORTED_EXTS, LocatorSpec
 
 EXT_PATTERN = "|".join(sorted((e.lstrip(".") for e in SUPPORTED_EXTS), key=len, reverse=True))
 
-# 파일명(확장자 포함) 패턴: 경로 구분자, 한글·영문·숫자·공백·괄호·버전 표기 허용
-FILE_TOKEN_RE = (
-    r"(?:[A-Za-z]:[\\/][^\n\r`\"'<>|()*?]+?\.(?:" + EXT_PATTERN + r")"
-    r"|[A-Za-z0-9가-힣_\-./\\]+?\.(?:" + EXT_PATTERN + r")"
-    r"|[A-Za-z0-9가-힣_\-][A-Za-z0-9가-힣_\- ./\\()]{0,60}?\.(?:" + EXT_PATTERN + r"))"
+# 평문용 파일 토큰: 공백 미포함(영어 문장 단어 삼킴 방지!), 다중 점 확장자(.ko.md 등) 지원
+BARE_FILE_RE = (
+    r"(?:[A-Za-z]:[\\/][^\s`\"'<>|()*?]+?\.(?:" + EXT_PATTERN + r")"
+    r"|[A-Za-z0-9가-힣_][A-Za-z0-9가-힣_\-./\\]*?\.(?:" + EXT_PATTERN + r"))"
 )
+
+# 백틱/라벨 내부용 파일 토큰: 공백이 섞인 한글 문서명(예: `사업 계획서 최종.hwpx`)도 허용하되 최대 50자
+SPACED_FILE_RE = (
+    r"(?:[A-Za-z]:[\\/][^\n\r`\"'<>|()*?]{1,80}?\.(?:" + EXT_PATTERN + r")"
+    r"|[A-Za-z0-9가-힣_][A-Za-z0-9가-힣_\- ./\\()]{0,50}?\.(?:" + EXT_PATTERN + r"))"
+)
+
+ANCHOR_PART_RE = r"(?:#L\d+(?:-L?\d+)?|#page=\d+|:\d+(?:-\d+)?)"
 
 # 1) Markdown 링크: [표시명](file:///path/doc.pdf#page=3) 또는 [doc.py](src/doc.py#L10-L20)
 MD_LINK_RE = re.compile(
@@ -31,29 +38,37 @@ MD_LINK_RE = re.compile(
     re.I,
 )
 
-# 2) 괄호/대괄호/라벨형 근거 표기: (근거: 파일.pdf, 3페이지), [출처: spec.md 12행], (파일.hwpx p.3)
+# 2) 괄호/대괄호형 근거 표기:
+#   - 라벨이나 백틱이 있으면 공백 포함 파일명(`사업 계획서.hwpx`)도 허용
+#   - 라벨/백틱 없는 일반 괄호 안에서는 공백 없는 파일명 토큰(BARE_FILE_RE)만 매칭하여 영어 구절 삼킴 방지!
 BRACKET_CITE_RE = re.compile(
-    r"(?P<open>[\(\[【])\s*(?:(?:근거|출처|참고|참조|인용|source|ref|citation)\s*[:：]\s*)?"
-    r"`?(?P<file>" + FILE_TOKEN_RE + r")`?"
-    r"(?P<anchor>(?:#L\d+(?:-L?\d+)?|#page=\d+|:\d+(?:-\d+)?))?"
-    r"(?:\s*[,，·/]\s*|\s+)?(?P<loc>[^)\]】]{0,60}?)"
-    r"(?P<close>[\)\]】])",
+    r"(?P<open>[\(\[【])\s*(?P<body_all>"
+    r"(?:(?:근거|출처|참고|참조|인용|source|ref|citation)\s*[:：]\s*`?" + SPACED_FILE_RE + r"(?:" + ANCHOR_PART_RE + r")?`?[^)\]】]{0,120}?)"
+    r"|(?:`" + SPACED_FILE_RE + r"(?:" + ANCHOR_PART_RE + r")?`[^)\]】]{0,120}?)"
+    r"|(?:" + BARE_FILE_RE + r"(?:" + ANCHOR_PART_RE + r")?[^)\]】]{0,80}?)"
+    r")(?P<close>[\)\]】])",
+    re.I,
+)
+
+# 괄호 내부에서 개별 (파일, 앵커) 항목들을 뽑아내기 위한 보조 패턴
+_INNER_FILE_ITEM_RE = re.compile(
+    r"`(?P<qfile>" + SPACED_FILE_RE + r")(?P<qanchor>" + ANCHOR_PART_RE + r")?`"
+    r"|(?P<bfile>" + BARE_FILE_RE + r")(?P<banchor>" + ANCHOR_PART_RE + r")?",
     re.I,
 )
 
 # 3) 줄 끝/단독 라벨형: "— 근거: 보고서.hwpx, 2. 예산" / "근거: app.py 15~20줄"
 LABEL_CITE_RE = re.compile(
     r"(?:^|[\s—\-–·•])(?:근거|출처|참고|참조|source|citation)\s*[:：]\s*"
-    r"`?(?P<file>" + FILE_TOKEN_RE + r")`?"
-    r"(?P<anchor>(?:#L\d+(?:-L?\d+)?|#page=\d+|:\d+(?:-\d+)?))?"
+    r"`?(?P<file>" + SPACED_FILE_RE + r")(?P<anchor>" + ANCHOR_PART_RE + r")?`?"
     r"(?:(?:\s*[,，·]\s*|\s+)(?P<loc>[^\n\r.;()\[\]]{1,55}))?",
     re.I | re.M,
 )
 
 # 4) 소유격/조사형 한국어 인용: "`winutil.py`의 `parse_hotkey` 함수", "보고서.hwpx의 '2. 예산' 항목"
 POSSESSIVE_CITE_RE = re.compile(
-    r"`?(?P<file>" + FILE_TOKEN_RE + r")`?"
-    r"(?P<anchor>(?:#L\d+(?:-L?\d+)?|#page=\d+|:\d+(?:-\d+)?))?"
+    r"(?:`(?P<qfile>" + SPACED_FILE_RE + r")`?|(?P<bfile>" + BARE_FILE_RE + r"))"
+    r"(?P<anchor>" + ANCHOR_PART_RE + r")?`?"
     r"\s*(?:의|내|중|에서)\s*"
     r"(?P<loc>(?:['\"`「『][^'\"`」』]{1,50}['\"`」』]\s*(?:섹션|항목|절|장|조항|함수|메서드|클래스|부분)?)"
     r"|(?:제?\s*\d+\s*(?:페이지|쪽|행|줄|문단|절|장|조|번\s*표)|표\s*\d+|[A-Za-z_][\w.]*\s*(?:함수|메서드|클래스)))",
@@ -62,7 +77,13 @@ POSSESSIVE_CITE_RE = re.compile(
 
 # 5) 인라인 경로+앵커형: `src/app.py#L10-L20`, `hallucheck/report.py:40-59`
 INLINE_ANCHOR_RE = re.compile(
-    r"`?(?P<file>" + FILE_TOKEN_RE + r")(?P<anchor>#L\d+(?:-L?\d+)?|#page=\d+|:\d+(?:-\d+)?)`?",
+    r"`?(?P<file>" + BARE_FILE_RE + r")(?P<anchor>" + ANCHOR_PART_RE + r")`?",
+    re.I,
+)
+
+# 6) 단독 파일명 언급 (백틱 안은 공백 허용, 평문은 공백 비허용!)
+STANDALONE_FILE_RE = re.compile(
+    r"`(?P<qfile>" + SPACED_FILE_RE + r")`|(?<![A-Za-z0-9_/@.-])(?P<bfile>" + BARE_FILE_RE + r")",
     re.I,
 )
 
@@ -86,7 +107,7 @@ class ParsedCitation:
 
 def parse_locator_text(raw_loc: str) -> LocatorSpec:
     """'3페이지', '#L10-L20', ':45-52', "'2. 예산' 항목", 'parse_hotkey 함수', '표 1' 등을 구조화한다."""
-    s = unicodedata.normalize("NFC", raw_loc or "").strip().strip(",，.· ")
+    s = unicodedata.normalize("NFC", raw_loc or "").strip().strip(",，.·` ")
     if not s:
         return LocatorSpec(kind="none", raw="")
 
@@ -171,7 +192,6 @@ def parse_locator_text(raw_loc: str) -> LocatorSpec:
 # ──────────────────────────── 문장/주장 추출 ────────────────────────────
 
 def _split_blocks(text: str) -> list[tuple[int, int, str]]:
-    """원문을 줄/문장 단위로 쪼개 (start_idx, end_idx, 내용) 리스트를 반환한다."""
     blocks: list[tuple[int, int, str]] = []
     pos = 0
     for raw_line in text.splitlines(keepends=True):
@@ -180,19 +200,22 @@ def _split_blocks(text: str) -> list[tuple[int, int, str]]:
         stripped = raw_line.strip()
         if not stripped:
             continue
-        # 마크다운 구분선이나 코드펜스 자체는 건너뜀
         if re.match(r"^(?:`{3,}|~{3,}|---+|\*\*\*+)$", stripped):
             continue
         blocks.append((l_start, l_start + len(raw_line.rstrip("\r\n")), stripped))
     return blocks
 
 
+def _strip_markdown_emphasis(s: str) -> str:
+    """문장 앞 번호·불릿 및 짝이 깨진 마크다운 볼드(**) 기호를 깔끔하게 정리한다."""
+    s = s.replace("**", "")
+    s = re.sub(r"^[\s\-*•·\d.)]+", "", s)
+    s = re.sub(r"\s*[—\-–]\s*$", "", s)
+    return re.sub(r"\s{2,}", " ", s).strip()
+
+
 def _clean_claim_text(line: str, cite_substr: str) -> str:
-    cleaned = line.replace(cite_substr, " ")
-    cleaned = re.sub(r"^[\s\-*•·\d.)]+", "", cleaned)
-    cleaned = re.sub(r"\s*[—\-–]\s*$", "", cleaned)
-    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
-    return cleaned
+    return _strip_markdown_emphasis(line.replace(cite_substr, " "))
 
 
 def _extract_quotes(claim_line: str, file_ref: str, loc_raw: str) -> list[str]:
@@ -202,11 +225,40 @@ def _extract_quotes(claim_line: str, file_ref: str, loc_raw: str) -> list[str]:
         q = m.group(1).strip()
         if q.lower() in ignore:
             continue
-        if re.fullmatch(FILE_TOKEN_RE, q, re.I):
+        if re.fullmatch(SPACED_FILE_RE, q, re.I):
             continue
         if q not in out:
             out.append(q)
     return out
+
+
+def _parse_bracket_items(body: str, has_label: bool = False) -> list[tuple[str, LocatorSpec]]:
+    """괄호 안 본문에서 1개 이상의 (파일명, 위치) 쌍을 추출한다.
+    예: "`A.ko.md`, `B.ko.md`" → [('A.ko.md', none), ('B.ko.md', none)]
+    예: "계약서.pdf, 3페이지" → [('계약서.pdf', page 3)]
+    예: "`continuity_native.go:58`" → [('continuity_native.go', line 58)]
+    """
+    if has_label and "`" not in body:
+        m_sp = re.match(r"^(?P<file>" + SPACED_FILE_RE + r")(?P<anchor>" + ANCHOR_PART_RE + r")?(?P<rest>.*)$", body.strip(), re.I)
+        if m_sp and len(_INNER_FILE_ITEM_RE.findall(m_sp.group("rest") or "")) == 0:
+            tail = (m_sp.group("rest") or "").strip().strip(",，;/· ")
+            loc_str = " ".join(x for x in (m_sp.group("anchor"), tail) if x).strip()
+            return [(m_sp.group("file").strip(), parse_locator_text(loc_str))]
+
+    hits = list(_INNER_FILE_ITEM_RE.finditer(body))
+    if not hits:
+        return []
+    items: list[tuple[str, LocatorSpec]] = []
+    for i, h in enumerate(hits):
+        f_ref = (h.group("qfile") or h.group("bfile") or "").strip()
+        anchor = (h.group("qanchor") or h.group("banchor") or "").strip()
+        tail_end = hits[i + 1].start() if i + 1 < len(hits) else len(body)
+        tail = body[h.end() : tail_end].strip().strip(",，;/· ")
+        # 다음 파일 연결어('및', 'and', '외')만 남은 경우 제거
+        tail = re.sub(r"^(?:및|그리고|또는|and|or)\s*$", "", tail, flags=re.I).strip()
+        loc_str = " ".join(x for x in (anchor, tail) if x).strip()
+        items.append((f_ref, parse_locator_text(loc_str)))
+    return items
 
 
 def parse_citations_regex(text: str, include_uncited: bool = True) -> list[ParsedCitation]:
@@ -219,10 +271,10 @@ def parse_citations_regex(text: str, include_uncited: bool = True) -> list[Parse
     for b_idx, (b_start, b_end, b_text) in enumerate(blocks):
         prev_claim = ""
         if b_idx > 0:
-            prev_claim = re.sub(r"^[\s\-*•·\d.)]+", "", blocks[b_idx - 1][2]).strip()
+            prev_claim = _strip_markdown_emphasis(blocks[b_idx - 1][2])
 
-        raw_matches: list[tuple[int, int, str, str, LocatorSpec, str]] = []
-        # 원소: (start, end, match_kind, file_ref, locator, raw_matched)
+        # 원소: (start, end, match_kind, list[(file_ref, locator)], raw_matched)
+        raw_matches: list[tuple[int, int, str, list[tuple[str, LocatorSpec]], str]] = []
 
         def overlaps(s: int, e: int) -> bool:
             return any(not (e <= us or s >= ue) for us, ue, *_ in raw_matches)
@@ -244,25 +296,28 @@ def parse_citations_regex(text: str, include_uncited: bool = True) -> list[Parse
                     f_path = f_path[1:]
             else:
                 f_path = target
-            raw_matches.append((s, e, "trail", f_path.strip(), parse_locator_text(frag), m.group(0)))
+            raw_matches.append((s, e, "trail", [(f_path.strip(), parse_locator_text(frag))], m.group(0)))
 
-        # 패턴 B: 괄호형 (근거: 계약서.pdf, 3페이지) / (보고서.hwpx p.3)
+        # 패턴 B: 괄호형 (근거: 계약서.pdf, 3페이지) / (`A.ko.md`, `B.ko.md`) / (`continuity_native.go:58`)
         for m in BRACKET_CITE_RE.finditer(b_text):
             s, e = m.span()
             if overlaps(s, e):
                 continue
-            f_ref = m.group("file").strip()
-            loc_str = " ".join(x for x in (m.group("anchor"), m.group("loc")) if x).strip()
-            raw_matches.append((s, e, "trail", f_ref, parse_locator_text(loc_str), m.group(0)))
+            raw_body = m.group("body_all")
+            m_lbl = re.match(r"^(?:근거|출처|참고|참조|인용|source|ref|citation)\s*[:：]\s*", raw_body, re.I)
+            body_clean = raw_body[m_lbl.end() :] if m_lbl else raw_body
+            parsed_items = _parse_bracket_items(body_clean, has_label=bool(m_lbl))
+            if parsed_items:
+                raw_matches.append((s, e, "trail", parsed_items, m.group(0)))
 
         # 패턴 C: 소유격 한국어 ("winutil.py의 parse_hotkey 함수는 ...")
         for m in POSSESSIVE_CITE_RE.finditer(b_text):
             s, e = m.span()
             if overlaps(s, e):
                 continue
-            f_ref = m.group("file").strip()
+            f_ref = (m.group("qfile") or m.group("bfile") or "").strip()
             loc_str = " ".join(x for x in (m.group("anchor"), m.group("loc")) if x).strip()
-            raw_matches.append((s, e, "lead", f_ref, parse_locator_text(loc_str), m.group(0)))
+            raw_matches.append((s, e, "lead", [(f_ref, parse_locator_text(loc_str))], m.group(0)))
 
         # 패턴 D: 라벨형 ("근거: 계약서.pdf, 3페이지")
         for m in LABEL_CITE_RE.finditer(b_text):
@@ -271,7 +326,7 @@ def parse_citations_regex(text: str, include_uncited: bool = True) -> list[Parse
                 continue
             f_ref = m.group("file").strip()
             loc_str = " ".join(x for x in (m.group("anchor"), m.group("loc")) if x).strip()
-            raw_matches.append((s, e, "trail", f_ref, parse_locator_text(loc_str), m.group(0)))
+            raw_matches.append((s, e, "trail", [(f_ref, parse_locator_text(loc_str))], m.group(0)))
 
         # 패턴 E: 인라인 경로+앵커 (`src/app.py#L10-L20`, `report.py:40-59`)
         for m in INLINE_ANCHOR_RE.finditer(b_text):
@@ -281,18 +336,18 @@ def parse_citations_regex(text: str, include_uncited: bool = True) -> list[Parse
             f_ref = m.group("file").strip()
             anchor = m.group("anchor") or ""
             kind = "lead" if s < 8 else "trail"
-            raw_matches.append((s, e, kind, f_ref, parse_locator_text(anchor), m.group(0)))
+            raw_matches.append((s, e, kind, [(f_ref, parse_locator_text(anchor))], m.group(0)))
 
-        # 패턴 F: 구체 파일명 단독 언급 (`계약서.hwpx`에 따르면 ...)
+        # 패턴 F: 구체 파일명 단독 언급 (`계약서.hwpx`에 따르면 ..., in NMINUS1-P8-DESIGN-BOUNDARY.ko.md)
         if not raw_matches:
-            m_bare = re.search(r"`?(?P<file>" + FILE_TOKEN_RE + r")`?", b_text, re.I)
+            m_bare = STANDALONE_FILE_RE.search(b_text)
             if m_bare:
-                f_ref = m_bare.group("file").strip()
+                f_ref = (m_bare.group("qfile") or m_bare.group("bfile") or "").strip()
                 after = b_text[m_bare.end() : m_bare.end() + 40]
                 loc_hint = parse_locator_text(after)
                 if loc_hint.kind == "section":
                     loc_hint = LocatorSpec(kind="none", raw="")
-                raw_matches.append((m_bare.start(), m_bare.end(), "lead", f_ref, loc_hint, m_bare.group(0)))
+                raw_matches.append((m_bare.start(), m_bare.end(), "lead", [(f_ref, loc_hint)], m_bare.group(0)))
 
         if not raw_matches:
             continue
@@ -301,47 +356,46 @@ def parse_citations_regex(text: str, include_uncited: bool = True) -> list[Parse
         cited_block_indices.add(b_idx)
 
         if len(raw_matches) == 1:
-            s, e, kind, f_ref, loc, matched_str = raw_matches[0]
-            claim = _clean_claim_text(b_text, matched_str) if kind == "trail" else re.sub(r"^[\s\-*•·\d.)]+", "", b_text).strip()
+            s, e, kind, file_loc_list, matched_str = raw_matches[0]
+            claim = _clean_claim_text(b_text, matched_str) if kind == "trail" else _strip_markdown_emphasis(b_text)
             if len(claim) < 4 and prev_claim:
                 claim = prev_claim
                 cited_block_indices.add(b_idx - 1)
-            results.append(
-                ParsedCitation(
-                    claim=claim or b_text,
-                    span=b_text,
-                    file_ref=f_ref,
-                    locator=loc,
-                    quotes=_extract_quotes(claim or b_text, f_ref, loc.raw),
+            for f_ref, loc in file_loc_list:
+                results.append(
+                    ParsedCitation(
+                        claim=claim or _strip_markdown_emphasis(b_text),
+                        span=b_text,
+                        file_ref=f_ref,
+                        locator=loc,
+                        quotes=_extract_quotes(claim or b_text, f_ref, loc.raw),
+                    )
                 )
-            )
         else:
-            # 한 문장 안에 여러 인용이 있으면 절(clause) 단위로 분리해 각각 매핑·하이라이트
-            for idx_m, (s, e, kind, f_ref, loc, matched_str) in enumerate(raw_matches):
+            for idx_m, (s, e, kind, file_loc_list, matched_str) in enumerate(raw_matches):
                 if kind == "trail":
                     seg_start = raw_matches[idx_m - 1][1] if idx_m > 0 else 0
                     seg = b_text[seg_start:e]
                     claim = _clean_claim_text(seg, matched_str).lstrip(",，;· ").strip()
-                    # 연속 인용 예: "계약 기간은 2년이다 (a.pdf p.1)(b.pdf p.2)" → 앞 절 공유
-                    if len(claim) < 4 and idx_m > 0:
+                    if len(claim) < 4 and idx_m > 0 and results:
                         claim = results[-1].claim
                         seg = matched_str
                 else:
                     seg_end = raw_matches[idx_m + 1][0] if idx_m + 1 < len(raw_matches) else len(b_text)
                     seg = b_text[s:seg_end].rstrip(",，; ").strip()
-                    claim = re.sub(r"^[\s\-*•·\d.)]+", "", seg).strip()
+                    claim = _strip_markdown_emphasis(seg)
                 span_str = seg.strip(",，; ") or matched_str
-                results.append(
-                    ParsedCitation(
-                        claim=claim or b_text,
-                        span=span_str,
-                        file_ref=f_ref,
-                        locator=loc,
-                        quotes=_extract_quotes(claim or span_str, f_ref, loc.raw),
+                for f_ref, loc in file_loc_list:
+                    results.append(
+                        ParsedCitation(
+                            claim=claim or _strip_markdown_emphasis(b_text),
+                            span=span_str,
+                            file_ref=f_ref,
+                            locator=loc,
+                            quotes=_extract_quotes(claim or span_str, f_ref, loc.raw),
+                        )
                     )
-                )
 
-    # 근거가 있는 답변에서 근거 표기 없이 섞여 들어간 구체 수치·사실 문장을 '근거 미표기'로 표시
     if include_uncited and results:
         for b_idx, (_, _, b_text) in enumerate(blocks):
             if b_idx in cited_block_indices:
@@ -351,7 +405,7 @@ def parse_citations_regex(text: str, include_uncited: bool = True) -> list[Parse
             if b_text.endswith("?") or any(k in b_text for k in ("요약하면", "다음과 같습니다", "살펴보겠습니다", "도움이 되셨")):
                 continue
             if FACTUAL_HINT_RE.search(b_text):
-                clean_c = re.sub(r"^[\s\-*•·\d.)]+", "", b_text).strip()
+                clean_c = _strip_markdown_emphasis(b_text)
                 results.append(
                     ParsedCitation(
                         claim=clean_c,

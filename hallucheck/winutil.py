@@ -7,6 +7,7 @@ import time
 from typing import Callable
 
 CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
 WM_HOTKEY = 0x0312
 PM_REMOVE = 0x0001
 MOD_NOREPEAT = 0x4000
@@ -58,6 +59,52 @@ def get_clipboard_text(retries: int = 5) -> str:
             return ctypes.wstring_at(ptr)
         finally:
             kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard_text(text: str, retries: int = 5) -> None:
+    """유니코드 문자열을 Windows 클립보드에 안전하게 복사한다 (64비트 포인터 안전)."""
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [wt.HWND]
+    user32.EmptyClipboard.argtypes = []
+    user32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
+    user32.SetClipboardData.restype = wt.HANDLE
+    kernel32.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wt.HGLOBAL
+    kernel32.GlobalFree.argtypes = [wt.HGLOBAL]
+    kernel32.GlobalLock.argtypes = [wt.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wt.HGLOBAL]
+
+    normalized = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    raw = normalized.encode("utf-16-le") + b"\x00\x00"
+
+    for _ in range(retries):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("클립보드를 열 수 없습니다.")
+
+    h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
+    if not h_mem:
+        user32.CloseClipboard()
+        raise MemoryError("클립보드 메모리 할당 실패")
+    try:
+        ptr = kernel32.GlobalLock(h_mem)
+        if not ptr:
+            kernel32.GlobalFree(h_mem)
+            raise MemoryError("클립보드 메모리 잠금 실패")
+        try:
+            ctypes.memmove(ptr, raw, len(raw))
+        finally:
+            kernel32.GlobalUnlock(h_mem)
+        user32.EmptyClipboard()
+        if not user32.SetClipboardData(CF_UNICODETEXT, h_mem):
+            kernel32.GlobalFree(h_mem)
+            raise RuntimeError("클립보드 데이터 설정 실패")
+        # SetClipboardData 성공 이후에는 OS가 h_mem 소유권을 가짐 (GlobalFree 호출 금지)
     finally:
         user32.CloseClipboard()
 

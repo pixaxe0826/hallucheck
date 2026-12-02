@@ -23,6 +23,7 @@ AUTO_MODES = (
     "local_det_only",   # 로컬 인용 자동 검증 (100% 로컬 결정적 모드 — API 비용 0원)
 )
 
+FEEDBACK_PROMPT_MARKER = "[hallucheck 검증 피드백]"
 _SINGLE_URL_RE = re.compile(r"^https?://\S+$", re.I)
 _SINGLE_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/][^\n\r]+|\\\\[^\n\r]+)$")
 
@@ -56,6 +57,8 @@ def classify_clipboard_text(text: str, auto_mode: str = "local_auto") -> Clipboa
 
     if len(cleaned) < 15:
         return ClipboardCandidate(cleaned, digest, False, 0, "ignore", "너무 짧은 텍스트 (15자 미만)")
+    if cleaned.startswith(FEEDBACK_PROMPT_MARKER) or FEEDBACK_PROMPT_MARKER in cleaned[:120]:
+        return ClipboardCandidate(cleaned, digest, False, 0, "ignore", "hallucheck 자체 생성 피드백 프롬프트 (재검증 제외)")
     if _SINGLE_URL_RE.match(cleaned):
         return ClipboardCandidate(cleaned, digest, False, 0, "ignore", "단일 URL 복사")
     if _SINGLE_PATH_RE.match(cleaned):

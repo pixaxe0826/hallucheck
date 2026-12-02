@@ -7,6 +7,7 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+from .feedback_prompt import build_local_feedback_prompt
 from .local_verifier import LOCAL_ICON, LOCAL_LABEL, CitationCheckItem, LocalCheckReport
 
 LOCAL_COLOR = {
@@ -176,6 +177,7 @@ def render_local_html(report: LocalCheckReport) -> str:
         else "<em>허용된 폴더 없음</em>"
     )
     cards = "".join(_item_card(i, it) for i, it in enumerate(report.items, 1))
+    fb_prompt = build_local_feedback_prompt(report)
     return f"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <title>Local Citation Check · {escape(report.created_at)}</title>
@@ -185,6 +187,11 @@ body{{font-family:"Pretendard","Malgun Gothic",system-ui,sans-serif;max-width:94
 h1{{font-size:22px;margin:0 0 4px}} .meta{{color:#718096;font-size:13px;margin-bottom:8px}}
 .roots{{font-size:12px;color:#4a5568;background:#edf2f7;padding:6px 12px;border-radius:8px;margin-bottom:14px}}
 .badge{{display:inline-block;color:#fff;border-radius:999px;padding:2px 10px;font-size:13px;margin:0 6px 6px 0}}
+.prompt-panel{{background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:12px 16px;margin:14px 0}}
+.prompt-head{{display:flex;justify-content:space-between;align-items:center;gap:12px}}
+.copy-btn{{background:#059669;color:#fff;border:0;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer}}
+.copy-btn:hover{{background:#047857}}
+#hc-prompt{{width:100%;box-sizing:border-box;min-height:180px;margin-top:8px;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-family:Consolas,monospace;font-size:12px;background:#fff}}
 .answer{{background:#fff;border-radius:12px;padding:20px;white-space:pre-wrap;box-shadow:0 1px 3px #0001;margin:16px 0 28px}}
 .hl{{color:inherit;text-decoration:none;border-radius:3px;padding:0 2px}} .hl sup{{font-size:10px;margin-left:1px;opacity:.75}}
 .card{{background:#fff;border-radius:12px;padding:16px 20px;margin:14px 0;box-shadow:0 1px 3px #0001}}
@@ -197,11 +204,27 @@ h1{{font-size:22px;margin:0 0 4px}} .meta{{color:#718096;font-size:13px;margin-b
 mark{{background:#fefcbf;padding:1px 3px;border-radius:3px}}
 .note{{font-size:12px;color:#a0aec0;margin-top:28px}}
 {css_colors}
-</style></head><body>
+</style>
+<script>
+function copyFeedbackPrompt(btn){{
+  const el=document.getElementById('hc-prompt');
+  const txt=el.value;
+  const done=()=>{{btn.textContent='✅ 복사 완료! 구현 세션에 붙여넣으세요';setTimeout(()=>btn.textContent='📋 구현 세션용 피드백 프롬프트 복사',2200);}};
+  if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(txt).then(done);}}
+  else{{el.parentElement.open=true;el.select();document.execCommand('copy');done();}}
+}}
+</script></head><body>
 <h1>📎 로컬 파일 인용 검증 리포트</h1>
 <div class="meta">{escape(report.created_at)} · {report.elapsed:.2f}초 · {escape(report.mode_desc)}</div>
 <div class="roots">🔒 허용된 폴더: {roots_html}</div>
 <div>{chips}</div>
+<section class="prompt-panel">
+  <div class="prompt-head">
+    <span>📝 <strong>구현 세션 전달용 피드백 프롬프트</strong> — 복사해서 원래 대화/구현 세션에 붙여넣으세요.</span>
+    <button class="copy-btn" onclick="copyFeedbackPrompt(this)">📋 구현 세션용 피드백 프롬프트 복사</button>
+  </div>
+  <details><summary>프롬프트 내용 펼쳐보기 / 직접 편집</summary><textarea id="hc-prompt">{escape(fb_prompt)}</textarea></details>
+</section>
 <div class="answer">{_highlight_answer(report)}</div>
 {cards}
 <p class="note">⚠️ DOCX·HWPX의 페이지 번호는 프로그램·글꼴 설정에 따라 ±1쪽 차이가 날 수 있습니다. 발췌된 원문과 파일 링크를 직접 확인하세요.</p>
@@ -217,4 +240,5 @@ def save_local_report(report: LocalCheckReport, report_dir: Path) -> Path:
         json.dumps(asdict(report), ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
+    (report_dir / f"{stem}_prompt.md").write_text(build_local_feedback_prompt(report), encoding="utf-8")
     return html_path

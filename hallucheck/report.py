@@ -7,6 +7,7 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+from .feedback_prompt import build_web_feedback_prompt
 from .models import ICON, LABEL, CheckReport
 
 COLOR = {
@@ -119,6 +120,7 @@ def render_html(report: CheckReport) -> str:
         for k, col in COLOR.items()
     )
     cards = "".join(_claim_card(i, r) for i, r in enumerate(report.results, 1))
+    fb_prompt = build_web_feedback_prompt(report)
     return f"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <title>Hallucination Check · {escape(report.created_at)}</title>
@@ -127,6 +129,10 @@ body{{font-family:"Pretendard","Malgun Gothic",system-ui,sans-serif;max-width:92
      color:#1a202c;background:#f7f8fa;line-height:1.65}}
 h1{{font-size:22px;margin:0 0 4px}} .meta{{color:#718096;font-size:13px;margin-bottom:16px}}
 .badge{{display:inline-block;color:#fff;border-radius:999px;padding:2px 10px;font-size:13px;margin:0 6px 6px 0}}
+.prompt-panel{{background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:12px 16px;margin:14px 0}}
+.prompt-head{{display:flex;justify-content:space-between;align-items:center;gap:12px}}
+.copy-btn{{background:#059669;color:#fff;border:0;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer}}
+#hc-prompt{{width:100%;box-sizing:border-box;min-height:160px;margin-top:8px;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-family:Consolas,monospace;font-size:12px;background:#fff}}
 .answer{{background:#fff;border-radius:12px;padding:20px;white-space:pre-wrap;box-shadow:0 1px 3px #0001;margin:16px 0 28px}}
 .hl{{color:inherit;text-decoration:none;border-radius:3px;padding:0 1px}} .hl sup{{font-size:10px;margin-left:1px;opacity:.7}}
 .card{{background:#fff;border-radius:12px;padding:16px 20px;margin:14px 0;box-shadow:0 1px 3px #0001}}
@@ -138,10 +144,26 @@ h1{{font-size:22px;margin:0 0 4px}} .meta{{color:#718096;font-size:13px;margin-b
 details{{margin-top:8px;font-size:13px;color:#4a5568}} pre{{white-space:pre-wrap;background:#f7fafc;padding:10px;border-radius:8px}}
 .note{{font-size:12px;color:#a0aec0;margin-top:28px}}
 {css_colors}
-</style></head><body>
+</style>
+<script>
+function copyFeedbackPrompt(btn){{
+  const el=document.getElementById('hc-prompt');
+  const txt=el.value;
+  const done=()=>{{btn.textContent='✅ 복사 완료! 대화창에 붙여넣으세요';setTimeout(()=>btn.textContent='📋 피드백 프롬프트 복사',2200);}};
+  if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(txt).then(done);}}
+  else{{el.parentElement.open=true;el.select();document.execCommand('copy');done();}}
+}}
+</script></head><body>
 <h1>🔎 Hallucination Check</h1>
 <div class="meta">{escape(report.created_at)} · {report.elapsed:.1f}초 · {escape(report.models)}</div>
 <div>{chips}</div>
+<section class="prompt-panel">
+  <div class="prompt-head">
+    <span>📝 <strong>재검토 지시용 피드백 프롬프트</strong> — 복사해서 원래 세션에 붙여넣으세요.</span>
+    <button class="copy-btn" onclick="copyFeedbackPrompt(this)">📋 피드백 프롬프트 복사</button>
+  </div>
+  <details><summary>프롬프트 내용 펼쳐보기 / 편집</summary><textarea id="hc-prompt">{escape(fb_prompt)}</textarea></details>
+</section>
 <div class="answer">{_highlighted_text(report)}</div>
 {cards}
 <p class="note">⚠️ 검증기도 틀릴 수 있습니다. 판정보다 인용된 원문과 링크를 직접 확인하세요. "근거 부족"은 "거짓"이라는 뜻이 아닙니다.</p>
@@ -156,4 +178,5 @@ def save_report(report: CheckReport, report_dir: Path) -> Path:
     (report_dir / f"{stem}.json").write_text(
         json.dumps(asdict(report), ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    (report_dir / f"{stem}_prompt.md").write_text(build_web_feedback_prompt(report), encoding="utf-8")
     return html_path

@@ -18,13 +18,16 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
-MARKDOWN_EXTS = {".md", ".mdx", ".markdown", ".rst", ".txt"}
+MARKDOWN_EXTS = {".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"}
 CODE_EXTS = {
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
-    ".java", ".kt", ".kts", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx",
-    ".cs", ".rb", ".php", ".swift", ".scala", ".sql", ".sh", ".bash", ".zsh", ".ps1",
-    ".bat", ".cmd", ".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf",
-    ".xml", ".html", ".htm", ".css", ".scss", ".less", ".vue", ".svelte", ".r", ".lua",
+    ".java", ".kt", ".kts", ".go", ".mod", ".sum", ".rs", ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx",
+    ".cs", ".fs", ".vb", ".rb", ".php", ".swift", ".scala", ".dart", ".zig", ".ex", ".exs", ".erl", ".clj",
+    ".sql", ".proto", ".graphql", ".gql", ".prisma", ".tf", ".hcl", ".rego", ".cue",
+    ".sh", ".bash", ".zsh", ".fish", ".ps1", ".psm1", ".bat", ".cmd",
+    ".yaml", ".yml", ".json", ".jsonc", ".json5", ".toml", ".ini", ".cfg", ".conf", ".properties",
+    ".dockerfile", ".mk", ".cmake", ".gradle", ".csv", ".tsv",
+    ".xml", ".xsd", ".html", ".htm", ".css", ".scss", ".less", ".vue", ".svelte", ".astro", ".r", ".lua",
 }
 SUPPORTED_EXTS = {".pdf", ".hwpx", ".docx"} | MARKDOWN_EXTS | CODE_EXTS
 
@@ -35,7 +38,7 @@ _NUMBERED_HEADING_RE = re.compile(
 )
 _CODE_SYMBOL_RE = re.compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:public|private|protected|internal|static|async|final|abstract|virtual|override|\s)*"
-    r"(?:def|class|function|interface|type|enum|struct|impl|trait|fn|func|sub)\s+([A-Za-z_가-힣][\w가-힣]*)"
+    r"(?:func\s*\([^)]*\)\s*([A-Za-z_][\w]*)|(?:def|class|function|interface|type|enum|struct|impl|trait|fn|func|sub)\s+([A-Za-z_가-힣][\w가-힣]*))"
 )
 _CONST_FN_RE = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"
@@ -312,8 +315,10 @@ def _extract_generic_symbols(lines: list[str]) -> list[SectionSpan]:
     for idx, line in enumerate(lines, 1):
         m = _CODE_SYMBOL_RE.match(line) or _CONST_FN_RE.match(line)
         if m:
-            indent = len(line) - len(line.lstrip())
-            raw.append((m.group(1), idx, indent))
+            sym_name = next((g for g in m.groups() if g), "")
+            if sym_name:
+                indent = len(line) - len(line.lstrip())
+                raw.append((sym_name, idx, indent))
     spans: list[SectionSpan] = []
     for i, (name, start, indent) in enumerate(raw):
         end = len(lines)
@@ -752,7 +757,15 @@ def load_document(path: Path) -> ParsedDocument:
         return _parse_hwpx(path)
     if dtype == "docx":
         return _parse_docx(path)
-    return ParsedDocument(path=path, doc_type="unsupported", unverifiable_reason=f"지원하지 않는 파일 형식입니다: {path.suffix}")
+    # 확장자가 목록에 없더라도(예: Dockerfile, Makefile, 커스텀 설정파일) 텍스트 파일이면 코드/줄 단위로 읽음
+    try:
+        if path.is_file() and path.stat().st_size <= 5_000_000:
+            sample = path.read_bytes()[:4096]
+            if b"\x00" not in sample:
+                return _parse_code(path)
+    except OSError:
+        pass
+    return ParsedDocument(path=path, doc_type="unsupported", unverifiable_reason=f"지원하지 않는 바이너리 파일 형식입니다: {path.suffix or path.name}")
 
 
 # ──────────────────────────── ② 위치 해석기 ────────────────────────────

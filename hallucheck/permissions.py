@@ -17,7 +17,8 @@ from typing import Callable
 
 SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv",
-    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".idea", ".vscode", ".ssh", ".gnupg",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".ssh", ".gnupg",
+    ".next", ".nuxt", ".turbo",
 }
 SENSITIVE_FILENAMES = {
     ".env", ".env.local", ".env.production", ".env.development",

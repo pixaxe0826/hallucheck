@@ -21,15 +21,21 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .clipboard_watch import ClipboardTracker, classify_clipboard_text
+from .clipboard_watch import ClipboardTracker, classify_clipboard_text, text_digest
 from .config import Settings
+from .feedback_prompt import (
+    build_local_feedback_prompt,
+    build_local_feedback_prompt_from_dict,
+    build_web_feedback_prompt,
+    build_web_feedback_prompt_from_dict,
+)
 from .local_report import save_local_report
 from .local_verifier import LOCAL_ICON, LOCAL_LABEL, LocalCheckReport, run_local_check
 from .models import ICON as WEB_ICON, LABEL as WEB_LABEL, CheckReport
 from .permissions import PermissionManager, PromptDecision, _looks_suspicious_dir
 from .pipeline import make_backend, run_check
 from .report import save_report
-from .winutil import get_clipboard_text
+from .winutil import get_clipboard_text, set_clipboard_text
 
 SPI_GETWORKAREA = 0x0030
 
@@ -160,6 +166,7 @@ class OverlayApp:
         self._collapsed = False
         self._pill_badge_text = "🔎 대기 중"
         self._last_html_path: Path | None = None
+        self._latest_feedback_prompt: str = ""
         self._last_copied_text: str = ""
         self._last_event_ts: float = self._read_initial_event_ts()
         self._last_hb_write: float = 0.0
@@ -364,6 +371,39 @@ class OverlayApp:
             wraplength=395,
         )
         self.status_lbl.pack(fill="x")
+
+        # 구현 세션 전달용 피드백 프롬프트 복사 바
+        prompt_bar = tk.Frame(self.main_frame, bg="#ecfdf5", padx=10, pady=6)
+        prompt_bar.pack(fill="x", pady=(1, 0))
+        self.copy_prompt_btn = tk.Button(
+            prompt_bar,
+            text="📋 구현 세션용 피드백 프롬프트 복사",
+            bg="#94a3b8",
+            fg="#ffffff",
+            disabledforeground="#f1f5f9",
+            bd=0,
+            padx=10,
+            pady=5,
+            font=("Malgun Gothic", 8, "bold"),
+            state="disabled",
+            cursor="hand2",
+            command=self.copy_feedback_prompt,
+        )
+        self.copy_prompt_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.view_prompt_btn = tk.Button(
+            prompt_bar,
+            text="🔍 보기/편집",
+            bg="#d1fae5",
+            fg="#065f46",
+            bd=0,
+            padx=8,
+            pady=5,
+            font=("Malgun Gothic", 8),
+            state="disabled",
+            cursor="hand2",
+            command=self.open_prompt_modal,
+        )
+        self.view_prompt_btn.pack(side="right")
 
         # 스크롤 가능한 결과 카드 영역
         body = tk.Frame(self.main_frame, bg="#f1f5f9")
@@ -683,12 +723,111 @@ class OverlayApp:
         self._last_html_path = html_path
         self.open_rep_btn.config(state="normal")
 
+    def _set_feedback_prompt(self, prompt_text: str) -> None:
+        self._latest_feedback_prompt = prompt_text
+        self.copy_prompt_btn.config(
+            state="normal",
+            bg="#059669",
+            text="📋 구현 세션용 피드백 프롬프트 복사",
+        )
+        self.view_prompt_btn.config(state="normal")
+
+    def copy_feedback_prompt(self, custom_text: str | None = None) -> bool:
+        """검증 결과를 정리한 피드백 프롬프트를 클립보드에 복사한다 (자기 복사 재검증 루프 차단 포함)."""
+        prompt = (custom_text if custom_text is not None else self._latest_feedback_prompt).strip()
+        if not prompt:
+            return False
+        # 클립보드 감시기가 자기 자신이 복사한 프롬프트를 다시 검증하지 않도록 먼저 해시 등록
+        self.tracker.mark_processed(text_digest(prompt))
+        try:
+            set_clipboard_text(prompt)
+        except Exception:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(prompt)
+            self.root.update_idletasks()
+        self.tracker.reset_baseline()
+
+        self.copy_prompt_btn.config(text="✅ 복사됨! 구현 세션에 붙여넣기(Ctrl+V)", bg="#15803d")
+        self.root.after(
+            2400,
+            lambda: self.copy_prompt_btn.config(text="📋 구현 세션용 피드백 프롬프트 복사", bg="#059669")
+            if self._latest_feedback_prompt
+            else None,
+        )
+        return True
+
+    def open_prompt_modal(self) -> None:
+        """생성된 피드백 프롬프트를 눈으로 확인하거나 다듬은 뒤 복사할 수 있는 모달 창."""
+        if not self._latest_feedback_prompt:
+            return
+        tk = self.tk
+        dlg = tk.Toplevel(self.root)
+        dlg.title("📝 구현 세션 전달용 피드백 프롬프트")
+        dlg.attributes("-topmost", True)
+        dlg.configure(bg="#ffffff")
+        _, top, right, _ = get_work_area()
+        dlg.geometry(f"640x520+{max(30, right - 1090)}+{top + 90}")
+
+        tk.Label(
+            dlg,
+            text="아래 프롬프트를 그대로 복사해 Claude / 구현 세션에 붙여넣으면 환각·불일치 항목을 바로 수정하게 할 수 있습니다.",
+            bg="#ffffff",
+            fg="#334155",
+            font=("Malgun Gothic", 9),
+            anchor="w",
+            justify="left",
+            wraplength=600,
+        ).pack(fill="x", padx=14, pady=(12, 6))
+
+        txt_frame = tk.Frame(dlg, bg="#f8fafc", highlightbackground="#cbd5e1", highlightthickness=1)
+        txt_frame.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+        scroll = self.ttk.Scrollbar(txt_frame, orient="vertical")
+        editor = tk.Text(
+            txt_frame,
+            font=("Consolas", 9),
+            bg="#f8fafc",
+            fg="#0f172a",
+            wrap="word",
+            bd=0,
+            padx=10,
+            pady=10,
+            yscrollcommand=scroll.set,
+        )
+        scroll.config(command=editor.yview)
+        editor.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        editor.insert("1.0", self._latest_feedback_prompt)
+
+        btn_row = tk.Frame(dlg, bg="#ffffff")
+        btn_row.pack(fill="x", padx=14, pady=(0, 12))
+
+        def copy_and_close() -> None:
+            edited = editor.get("1.0", "end-1c")
+            self._latest_feedback_prompt = edited
+            self.copy_feedback_prompt(edited)
+            dlg.destroy()
+
+        tk.Button(
+            btn_row,
+            text="📋 이 내용 복사 후 닫기",
+            bg="#059669",
+            fg="#ffffff",
+            bd=0,
+            padx=14,
+            pady=6,
+            font=("Malgun Gothic", 9, "bold"),
+            cursor="hand2",
+            command=copy_and_close,
+        ).pack(side="left")
+        tk.Button(btn_row, text="닫기", bd=0, padx=12, pady=6, command=dlg.destroy).pack(side="right")
+
     def _open_full_report(self) -> None:
         if self._last_html_path and self._last_html_path.exists():
             webbrowser.open(self._last_html_path.as_uri())
 
     def _render_local_report(self, report: LocalCheckReport, html_path: Path) -> None:
         self._set_report_path(html_path)
+        self._set_feedback_prompt(build_local_feedback_prompt(report))
         counts = report.counts()
         summary = "  ".join(f"{LOCAL_ICON[k]} {LOCAL_LABEL[k]} {v}" for k, v in counts.items() if v) or "인용 없음"
         bad = counts["conflict"] + counts["location_not_found"] + counts["file_not_found"]
@@ -725,6 +864,7 @@ class OverlayApp:
 
     def _render_local_json(self, data: dict, html_path: Path) -> None:
         self._set_report_path(html_path)
+        self._set_feedback_prompt(build_local_feedback_prompt_from_dict(data))
         items = data.get("items", [])
         counts: dict[str, int] = {}
         for it in items:
@@ -762,6 +902,7 @@ class OverlayApp:
 
     def _render_web_report(self, report: CheckReport, html_path: Path) -> None:
         self._set_report_path(html_path)
+        self._set_feedback_prompt(build_web_feedback_prompt(report))
         counts = report.counts()
         summary = "  ".join(f"{WEB_ICON[k]} {WEB_LABEL[k]} {v}" for k, v in counts.items() if v) or "주장 없음"
         bad = counts["refuted"]
@@ -795,6 +936,7 @@ class OverlayApp:
 
     def _render_web_json(self, data: dict, html_path: Path) -> None:
         self._set_report_path(html_path)
+        self._set_feedback_prompt(build_web_feedback_prompt_from_dict(data))
         results = data.get("results", [])
         self.status_lbl.config(text=f"[MCP 웹 검증 수신] 주장 {len(results)}건 검증 완료", bg="#f0fdf4", fg="#166534")
         self._clear_cards()

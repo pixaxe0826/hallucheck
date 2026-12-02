@@ -40,12 +40,17 @@ def _utf8_console() -> None:
             pass
 
 
-def check_and_report(text: str, settings: Settings, mock: bool, open_browser: bool) -> Path:
+def check_and_report(text: str, settings: Settings, mock: bool, open_browser: bool, copy_prompt: bool = False) -> Path:
     backend = make_backend(settings, mock=mock)
     report = run_check(text, settings, backend=backend)
     print(console_summary(report))
     path = save_report(report, settings.report_dir)
     print(f"\n📄 리포트: {path}")
+    if copy_prompt:
+        from .feedback_prompt import build_web_feedback_prompt
+        from .winutil import set_clipboard_text
+        set_clipboard_text(build_web_feedback_prompt(report))
+        print("📋 재검토용 피드백 프롬프트가 클립보드에 복사되었습니다.")
     if open_browser:
         webbrowser.open(path.as_uri())
     return path
@@ -57,11 +62,17 @@ def local_check_and_report(
     permissions: PermissionManager,
     use_llm: bool,
     open_browser: bool,
+    copy_prompt: bool = False,
 ) -> Path:
     report = run_local_check(text, settings, permissions=permissions, use_llm=use_llm)
     print(local_console_summary(report))
     path = save_local_report(report, settings.report_dir)
     print(f"\n📄 로컬 검증 리포트: {path}")
+    if copy_prompt:
+        from .feedback_prompt import build_local_feedback_prompt
+        from .winutil import set_clipboard_text
+        set_clipboard_text(build_local_feedback_prompt(report))
+        print("📋 구현 세션 전달용 피드백 프롬프트가 클립보드에 복사되었습니다.")
     if open_browser:
         webbrowser.open(path.as_uri())
     return path
@@ -148,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--install-claude", action="store_true", help="Claude Desktop에 hallucheck MCP 서버 자동 등록")
     p.add_argument("--mock", action="store_true", help="API 호출 없이 가짜 결과로 실행")
     p.add_argument("--no-open", action="store_true", help="브라우저로 리포트를 열지 않음")
+    p.add_argument("--copy-prompt", "-p", action="store_true", help="검증 결과를 구현 세션 전달용 프롬프트로 묶어 클립보드에 자동 복사")
     args = p.parse_args(argv)
 
     if args.mcp:
@@ -204,9 +216,10 @@ def main(argv: list[str] | None = None) -> int:
                 permissions=perms,
                 use_llm=not (args.mock or args.deterministic),
                 open_browser=open_browser,
+                copy_prompt=args.copy_prompt,
             )
         else:
-            check_and_report(text, settings, args.mock, open_browser)
+            check_and_report(text, settings, args.mock, open_browser, copy_prompt=args.copy_prompt)
     except Exception as e:
         print(f"❌ {e}", file=sys.stderr)
         return 2
