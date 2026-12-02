@@ -25,6 +25,7 @@ from .documents import format_document_with_markers, load_document, resolve_loca
 from .citations import parse_locator_text
 from .local_report import local_console_summary, save_local_report
 from .local_verifier import run_local_check
+from .overlay import is_overlay_alive, publish_report_event
 from .permissions import PermissionManager
 from .pipeline import run_check
 from .report import console_summary, save_report
@@ -78,7 +79,8 @@ def verify_local_citations(
         progress=lambda _: None,
     )
     html_path = save_local_report(report, settings.report_dir)
-    if open_report:
+    publish_report_event(settings.report_dir, "local", html_path)
+    if open_report and not is_overlay_alive(settings.report_dir):
         try:
             webbrowser.open(html_path.as_uri())
         except Exception:
@@ -209,7 +211,8 @@ def verify_web_claims(
     settings = Settings.from_env()
     report = run_check(answer_text, settings, progress=lambda _: None)
     html_path = save_report(report, settings.report_dir)
-    if open_report:
+    publish_report_event(settings.report_dir, "web", html_path)
+    if open_report and not is_overlay_alive(settings.report_dir):
         try:
             webbrowser.open(html_path.as_uri())
         except Exception:

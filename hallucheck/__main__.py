@@ -142,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--folder", "-d", type=Path, action="append", default=[], help="이번 실행(1회)에 허용할 로컬 폴더 (생략 시 폴더 선택 팝업)")
     p.add_argument("--deterministic", action="store_true", help="로컬 모드에서 API 호출 없이 결정적 검사만 수행")
     p.add_argument("--no-prompt", action="store_true", help="폴더 권한 GUI 창을 띄우지 않음")
+    p.add_argument("--overlay", "-o", action="store_true", help="우측 도킹 오버레이 사이드바 실행 (복사 감지 자동 검증)")
     p.add_argument("--hotkey", action="store_true", help="상주 모드 (단축키로 클립보드 검증)")
     p.add_argument("--mcp", action="store_true", help="Claude Desktop용 MCP stdio 서버 실행")
     p.add_argument("--install-claude", action="store_true", help="Claude Desktop에 hallucheck MCP 서버 자동 등록")
@@ -165,6 +166,15 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = Settings.from_env()
     open_browser = not args.no_open
+
+    if args.overlay:
+        from .overlay import OverlayApp
+        app = OverlayApp(settings=settings, mock=args.mock or args.deterministic)
+        for folder in args.folder:
+            app.permissions.grant(folder, scope="session")
+        app._refresh_perm_label()
+        app.run()
+        return 0
 
     if args.hotkey:
         hotkey_mode(settings, args.mock, args.deterministic, open_browser)

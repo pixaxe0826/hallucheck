@@ -213,7 +213,7 @@ def _parse_unit_numbers(text: str) -> list[tuple[str, float, str]]:
     scrubbed = re.sub(r"\d+\s*(?:페이지|쪽|행|줄|문단|번\s*표)", " ", scrubbed)
     out: list[tuple[str, float, str]] = []
     pat = re.compile(
-        r"(?<![A-Za-z0-9_])(\d[\d,]*(?:\.\d+)?)\s*(미터|킬로미터|퍼센트|개월|시간|km|m|%|년|일|분|초|명|개|건|배|회)(?![A-Za-z가-힣])",
+        r"(?<![A-Za-z0-9_])(\d[\d,]*(?:\.\d+)?)\s*(미터|킬로미터|퍼센트|개월|시간|km|m|%|년|일|분|초|명|개|건|배|회)(?![A-Za-z]|반|정|부|류|석|기|안)",
         re.I,
     )
     for m in pat.finditer(scrubbed):
