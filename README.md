@@ -19,6 +19,7 @@ Claude·ChatGPT 등 **AI의 답변이 실제 근거와 일치하는지** 검증�
 ## macOS · Linux 설치와 실행
 
 Windows 외에 **macOS Apple Silicon(arm64) / Intel(x64), Linux x64**를 지원합니다.
+배포 빌드 기준은 macOS 15, Ubuntu 22.04(glibc 2.35)이며 다른 OS 버전은 별도 검증하지 않습니다.
 [Actions의 Build & Check Desktop Apps](https://github.com/pixaxe0826/hallucheck/actions/workflows/release.yml)에서
 플랫폼별 테스트·GUI 통합 검사·네이티브 빌드·패키징 자체 검사·MCP stdio 초기화 검사 후 아티팩트를 생성합니다.
 태그 릴리스에는 `hallucheck.exe`, `hallucheck-macos-arm64.tar.gz`,

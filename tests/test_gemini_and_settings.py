@@ -323,7 +323,7 @@ class TestGeminiBackendAndSettingsDialog(unittest.TestCase):
                 self.assertEqual(resolve_data_root(), fake_localapp / "hallucheck")
                 # 2) EXE 옆에 .env가 있으면 포터블 모드로 동작
                 (fake_exe.parent / ".env").write_text("HC_AUTO_WATCH=false\n", encoding="utf-8")
-                self.assertEqual(resolve_data_root(), fake_exe.parent)
+                self.assertEqual(resolve_data_root(), fake_exe.parent.resolve())
                 # 3) Claude MCP 설정은 Python 없이 hallucheck.exe --mcp 를 직접 가리켜야 함
                 mcp_entry = build_mcp_server_entry()
                 self.assertEqual(mcp_entry["command"], str(fake_exe.resolve()))

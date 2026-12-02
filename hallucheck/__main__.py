@@ -156,7 +156,9 @@ def hotkey_mode(settings: Settings, mock: bool, deterministic: bool, open_browse
                 finally:
                     busy.release()
 
-            job()  # Tk/Cocoa 승인 창은 메인 스레드에서 실행
+            # macOS 승인 창은 별도 프로세스에서 생성한다. 리스너를 계속 돌려
+            # 검증 중 재입력은 busy 잠금으로 버리고 중복 API 호출을 막는다.
+            threading.Thread(target=job, daemon=True).start()
 
         return on_hotkey
 
