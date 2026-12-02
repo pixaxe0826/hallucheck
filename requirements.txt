@@ -1,5 +1,7 @@
 openai>=2.0
 google-genai>=1.0
-pymupdf>=1.24
+# PyMuPDF 2.x has no Intel macOS wheels; keep that target on the compatible 1.x API.
+pymupdf>=1.24,<2; sys_platform == "darwin" and platform_machine == "x86_64"
+pymupdf>=1.24; sys_platform != "darwin" or platform_machine != "x86_64"
 mcp>=2.0
 pynput>=1.7.7,<2; sys_platform != "win32"
