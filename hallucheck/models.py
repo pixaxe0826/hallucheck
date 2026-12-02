@@ -48,6 +48,8 @@ class Verdict:
     explanation: str
     correction: str | None
     used_sources: list[int] = field(default_factory=list)  # 1부터 시작하는 출처 번호
+    routed_model: str | None = None
+    route_reason: str | None = None
 
 
 @dataclass

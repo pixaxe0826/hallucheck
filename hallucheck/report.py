@@ -28,6 +28,9 @@ def console_summary(report: CheckReport) -> str:
         v = r.verdict
         lines.append(f"{i:>2}. {ICON[v.verdict]} [{LABEL[v.verdict]}] {r.claim.claim}")
         lines.append(f"      └ {v.explanation}")
+        if v.routed_model:
+            r_why = f" ({v.route_reason})" if v.route_reason else ""
+            lines.append(f"      └ 🧭 판정 모델: {v.routed_model}{r_why}")
         if v.correction:
             lines.append(f"      └ 정정: {v.correction}")
         for n in v.used_sources[:2]:
@@ -92,10 +95,11 @@ def _claim_card(i: int, r) -> str:
         if r.evidence.summary
         else ""
     )
+    model_info = f"🧭 {escape(v.routed_model)} · " if v.routed_model else ""
     return f"""
 <section class="card {v.verdict}" id="c{i}">
   <div class="head"><span class="badge {v.verdict}">{ICON[v.verdict]} {LABEL[v.verdict]}</span>
-  <span class="conf">확신도 {v.confidence:.0%}</span></div>
+  <span class="conf" title="{escape(v.route_reason or '')}">{model_info}확신도 {v.confidence:.0%}</span></div>
   <h3>{i}. {escape(r.claim.claim)}</h3>
   <p>{escape(v.explanation)}</p>
   {correction}

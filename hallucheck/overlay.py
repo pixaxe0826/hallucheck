@@ -707,11 +707,12 @@ class OverlayApp:
             loc_str = f" · {it.loc_res.resolved_label}" if it.loc_res else (f" ({cit.locator.raw})" if cit.locator.raw else "")
             f_path = str(it.file_res.resolved_path) if (it.file_res and it.file_res.resolved_path) else ""
             open_uri = it.actual_open_uri or (it.loc_res.open_uri if it.loc_res else "")
+            m_tag = f"{it.routed_model} · {it.confidence:.0%}" if it.routed_model else f"{it.confidence:.0%}"
             self._add_card(
                 idx=i,
                 verdict_key=it.verdict,
                 badge_text=f"{LOCAL_ICON[it.verdict]} {LOCAL_LABEL[it.verdict]}",
-                conf_text=f"{it.confidence:.0%}",
+                conf_text=m_tag,
                 claim=cit.claim,
                 file_header=f"📄 {cit.file_ref}{loc_str}" if cit.file_ref else "⬜ 근거 미표기",
                 explanation=it.explanation,
@@ -742,11 +743,13 @@ class OverlayApp:
             cit = it.get("citation", {})
             f_res = it.get("file_res") or {}
             l_res = it.get("loc_res") or {}
+            rm = it.get("routed_model")
+            c_txt = f"{rm} · {float(it.get('confidence', 0)):.0%}" if rm else f"{float(it.get('confidence', 0)):.0%}"
             self._add_card(
                 idx=i,
                 verdict_key=v,
                 badge_text=f"{LOCAL_ICON.get(v, '?')} {LOCAL_LABEL.get(v, v)}",
-                conf_text=f"{float(it.get('confidence', 0)):.0%}",
+                conf_text=c_txt,
                 claim=cit.get("claim", ""),
                 file_header=f"📄 {cit.get('file_ref', '')} · {l_res.get('resolved_label', '')}".strip(" ·"),
                 explanation=it.get("explanation", ""),
@@ -774,11 +777,12 @@ class OverlayApp:
                 r.evidence.sources[0].url if r.evidence.sources else ""
             )
             src_header = f"🔗 출처 {len(r.evidence.sources)}건"
+            m_tag = f"{v.routed_model} · {v.confidence:.0%}" if v.routed_model else f"{v.confidence:.0%}"
             self._add_card(
                 idx=i,
                 verdict_key=v.verdict,
                 badge_text=f"{WEB_ICON[v.verdict]} {WEB_LABEL[v.verdict]}",
-                conf_text=f"{v.confidence:.0%}",
+                conf_text=m_tag,
                 claim=r.claim.claim,
                 file_header=src_header,
                 explanation=v.explanation,

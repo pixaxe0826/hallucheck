@@ -31,6 +31,7 @@ from .documents import (
 )
 from .permissions import PermissionManager
 from .resolver import FileResolution, FileResolver
+from .router import TerraModelRouter, reasoning_kwargs_for_model
 
 LOCAL_VERDICTS = (
     "matched",
@@ -121,6 +122,8 @@ class CitationCheckItem:
     actual_location: str | None = None  # 위치만 틀렸을 때 실제 발견 위치
     actual_open_uri: str | None = None
     method: str = "deterministic"       # deterministic | llm_verified
+    routed_model: str | None = None     # Terra 라우터가 선택한 실제 판정 모델
+    route_reason: str | None = None     # 라우터 선택 사유
 
 
 @dataclass
@@ -399,25 +402,48 @@ def search_anywhere_in_doc(
 # ──────────────────────────── LLM 보조 의미 판정기 ────────────────────────────
 
 class LocalLLMJudge:
-    def __init__(self, settings: Settings):
-        from openai import OpenAI
-        from .openai_backend import _reasoning_kwargs
-
+    def __init__(self, settings: Settings, client=None):
+        if client is None:
+            from openai import OpenAI
+            client = OpenAI()
         self.settings = settings
-        self.client = OpenAI()
-        self._reasoning_kwargs = _reasoning_kwargs
+        self.client = client
+        self.router = TerraModelRouter(self.client, settings)
 
-    def judge_passage(self, claim: str, passage: str) -> dict:
-        clipped = passage[:6000]
-        user_input = f"## 검증할 주장\n{claim}\n\n## 인용된 로컬 문서 구간 원문\n{clipped}"
+    def judge_passage(
+        self,
+        claim: str,
+        passage: str,
+        source_kind: str = "local_document",
+        locator_desc: str = "",
+    ) -> dict:
+        decision = self.router.route(
+            claim=claim,
+            passage=passage,
+            source_kind=source_kind,
+            locator_desc=locator_desc,
+        )
+        # 대용량/복잡 문서나 코드 항목이 Sol로 라우팅된 경우 최대 32,000자까지 원문 허용
+        max_chars = {"luna": 8000, "terra": 16000, "sol": 32000}.get(decision.tier, 16000)
+        clipped = passage[:max_chars]
+
+        effort = self.settings.reasoning_effort
+        if decision.tier == "sol" and effort in ("none", "minimal", "low"):
+            effort = "medium"
+
+        user_input = f"## 검증할 주장\n{claim}\n\n## 인용된 로컬 문서/코드 항목 원문\n{clipped}"
         resp = self.client.responses.create(
-            model=self.settings.judge_model,
+            model=decision.model,
             instructions=LOCAL_JUDGE_INSTRUCTIONS,
             input=user_input,
             text={"format": {"type": "json_schema", "name": "local_verdict", "schema": LOCAL_JUDGE_SCHEMA, "strict": True}},
-            **self._reasoning_kwargs(self.settings.judge_model, self.settings.reasoning_effort),
+            **reasoning_kwargs_for_model(decision.model, effort),
         )
         data = json.loads(resp.output_text)
+        data["routed_model"] = decision.model
+        data["routed_tier"] = decision.tier
+        data["route_reason"] = decision.reason
+
         # 판정 모델이 제시한 evidence_quote가 실제 구간 원문에 존재하는지 기계적으로 재확인!
         ev_quote = (data.get("evidence_quote") or "").strip()
         quote_verified = bool(ev_quote) and (_norm_for_quote(ev_quote) in _norm_for_quote(clipped))
@@ -513,9 +539,30 @@ def _verify_one(
         )
 
     # Stage ③ 내용 대조
+    keywords = _extract_keywords(cit.claim, cit.file_ref)
+
+    # [코드 파일 범위 가드] 코드 전체 검증은 이 도구의 영역이 아님 — 위치 미지정 시 특정 심볼/구간만 좁혀 찾거나 안내
+    if doc.doc_type == "code" and cit.locator.kind == "none" and len(doc.chunks) > 1:
+        pin_chunk, _ = search_anywhere_in_doc(doc, cit, keywords)
+        if pin_chunk is None:
+            return CitationCheckItem(
+                citation=cit,
+                verdict="file_uncertain",
+                confidence=0.95,
+                explanation="전체 코드 파일에 대한 포괄적 검증·리뷰는 이 도구의 영역이 아닙니다. 확인할 특정 함수·클래스·줄 구간을 지정해 주세요.",
+                file_res=f_res,
+                loc_res=loc_res,
+            )
+        loc_res = LocatorResult(
+            status="valid",
+            primary_text=pin_chunk.text,
+            window_text=pin_chunk.text,
+            resolved_label=f"특정된 코드 항목: {describe_chunk_loc(pin_chunk)}",
+            open_uri=make_open_uri(doc.path, "code", line=pin_chunk.line_start),
+        )
+
     primary = loc_res.primary_text
     window = loc_res.window_text or primary
-    keywords = _extract_keywords(cit.claim, cit.file_ref)
     best_sent, sent_score = _best_matching_sentence(primary or window, cit.claim, keywords)
     ambig_note = f" ({f_res.note})" if f_res.status == "ambiguous" and f_res.note else ""
 
@@ -614,12 +661,19 @@ def _verify_one(
             diff_note=diff_note,
         )
 
-    # 3-4) LLM 의미 판정 (가능할 때)
+    # 3-4) LLM 의미 판정 (가능할 때: Terra 라우터가 luna / terra / sol 중 최적 모델 선택)
     if llm_judge is not None:
         try:
-            judged = llm_judge.judge_passage(cit.claim, window)
+            judged = llm_judge.judge_passage(
+                cit.claim,
+                window,
+                source_kind=f"local:{doc.doc_type} ({doc.path.suffix.lower()})",
+                locator_desc=loc_res.resolved_label,
+            )
             v = judged["verdict"]
             ev_q = judged.get("evidence_quote") or best_sent
+            r_model = judged.get("routed_model")
+            r_reason = judged.get("route_reason")
             # 만약 LLM이 해당 위치에 없다고 했는데 문서 다른 곳에 있으면 wrong_location으로 보정
             if v == "unsupported_in_doc":
                 alt_chunk, _ = search_anywhere_in_doc(doc, cit, keywords)
@@ -638,6 +692,8 @@ def _verify_one(
                         actual_location=alt_loc_str,
                         actual_open_uri=make_open_uri(doc.path, doc.doc_type, page=alt_chunk.page, line=alt_chunk.line_start),
                         method="llm_verified",
+                        routed_model=r_model,
+                        route_reason=r_reason,
                     )
             return CitationCheckItem(
                 citation=cit,
@@ -650,6 +706,8 @@ def _verify_one(
                 matched_quote=ev_q,
                 diff_note=judged.get("diff_note"),
                 method="llm_verified",
+                routed_model=r_model,
+                route_reason=r_reason,
             )
         except Exception:
             pass  # API 실패 시 아래 결정적 판정으로 안전하게 폴백
@@ -738,7 +796,13 @@ def run_local_check(
             except Exception:
                 llm_judge = None
 
-        mode_desc = f"결정적 검증(파일·위치·인용·수치) + LLM 의미 판정({settings.judge_model})" if llm_judge else "결정적 검증 전용 (API 호출 없음)"
+        if llm_judge:
+            if settings.dynamic_routing:
+                mode_desc = f"결정적 검증 + 동적 라우팅({settings.terra_model} → {settings.luna_model}/{settings.terra_model}/{settings.sol_model})"
+            else:
+                mode_desc = f"결정적 검증 + 고정 LLM({settings.judge_model})"
+        else:
+            mode_desc = "결정적 검증 전용 (API 호출 없음)"
 
         def work(cit: ParsedCitation) -> CitationCheckItem:
             item = _verify_one(cit, resolver, doc_cache, llm_judge)

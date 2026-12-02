@@ -38,6 +38,9 @@ def local_console_summary(report: LocalCheckReport) -> str:
         ref_tag = f"[{cit.file_ref}{loc_tag}] " if cit.file_ref else "[근거 미표기] "
         lines.append(f"{i:>2}. {LOCAL_ICON[v]} [{LOCAL_LABEL[v]}] {ref_tag}{cit.claim}")
         lines.append(f"      └ {it.explanation}")
+        if it.routed_model:
+            r_why = f" ({it.route_reason})" if it.route_reason else ""
+            lines.append(f"      └ 🧭 판정 모델: {it.routed_model}{r_why}")
         if it.diff_note:
             lines.append(f"      └ ⚖️ 차이: {it.diff_note}")
         if it.actual_location:
@@ -135,7 +138,13 @@ def _item_card(i: int, it: CitationCheckItem) -> str:
 
     diff_html = f'<p class="diff">⚖️ {escape(it.diff_note)}</p>' if it.diff_note else ""
     excerpt_html = _highlight_excerpt(it.excerpt, it.matched_quote)
-    method_tag = "LLM+결정적 검증" if it.method == "llm_verified" else "로컬 결정적 검증"
+    if it.routed_model:
+        why = f" ({it.route_reason})" if it.route_reason else ""
+        method_tag = escape(f"🧭 {it.routed_model}{why}")
+    elif it.method == "llm_verified":
+        method_tag = "LLM+결정적 검증"
+    else:
+        method_tag = "로컬 결정적 검증"
 
     return f"""
 <section class="card {v}" id="c{i}">

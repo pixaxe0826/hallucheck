@@ -8,6 +8,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from .config import Settings
 from .models import Claim, Evidence, Source, Verdict, VERDICTS
+from .router import TerraModelRouter, reasoning_kwargs_for_model
 
 # ──────────────────────────── 프롬프트 ────────────────────────────
 
@@ -106,9 +107,7 @@ def line_at(text: str, index: int) -> str:
 
 
 def _reasoning_kwargs(model: str, effort: str) -> dict:
-    if effort and re.match(r"^(gpt-5|gpt-6|o\d)", model):
-        return {"reasoning": {"effort": effort}}
-    return {}
+    return reasoning_kwargs_for_model(model, effort)
 
 
 # ──────────────────────────── 백엔드 ────────────────────────────
@@ -121,13 +120,18 @@ class OpenAIBackend:
             raise RuntimeError("OPENAI_API_KEY가 없습니다. 환경변수나 .env 파일에 설정하세요.")
         self.s = settings
         self.client = OpenAI()
+        self._router = TerraModelRouter(self.client, settings)
         self._gemini = None
         if settings.search_provider == "gemini":
             self._gemini = _GeminiSearch(settings.gemini_model)
 
     def describe(self) -> str:
         search = f"gemini:{self.s.gemini_model}" if self._gemini else f"openai:{self.s.search_model}"
-        return f"분해={self.s.extract_model} · 검색={search} · 판정={self.s.judge_model}"
+        if getattr(self, "_router", None) and self.s.dynamic_routing:
+            judge_desc = f"동적라우팅({self.s.terra_model}→{self.s.luna_model}/{self.s.terra_model}/{self.s.sol_model})"
+        else:
+            judge_desc = self.s.judge_model
+        return f"분해={self.s.extract_model} · 검색={search} · 판정={judge_desc}"
 
     def _json(self, model: str, instructions: str, user_input: str, name: str, schema: dict) -> dict:
         resp = self.client.responses.create(
@@ -179,7 +183,7 @@ class OpenAIBackend:
                     sources.append(Source(url=url, title=ann.title or url, quote=line_at(content.text, ann.start_index)))
         return Evidence(summary=_MD_CITE.sub("", resp.output_text).strip(), sources=sources)
 
-    # ③ 판정
+    # ③ 판정 (Terra 라우터가 근거 복잡도에 따라 luna / terra / sol 선택)
     def judge(self, claim: str, evidence: Evidence) -> Verdict:
         if evidence.sources:
             src = "\n".join(
@@ -188,7 +192,24 @@ class OpenAIBackend:
         else:
             src = "(출처 없음)"
         user_input = f"## 주장\n{claim}\n\n## 리서처 정리\n{evidence.summary or '(없음)'}\n\n## 출처 목록\n{src}"
-        d = self._json(self.s.judge_model, JUDGE_INSTRUCTIONS, user_input, "verdict", JUDGE_SCHEMA)
+
+        router = getattr(self, "_router", None)
+        if router is not None and self.s.dynamic_routing:
+            decision = router.route(
+                claim=claim,
+                passage=f"{evidence.summary}\n{src}",
+                source_kind="web_evidence",
+                locator_desc=f"웹 출처 {len(evidence.sources)}건",
+            )
+            chosen_model = decision.model
+            routed_model: str | None = decision.model
+            route_reason: str | None = decision.reason
+        else:
+            chosen_model = self.s.judge_model
+            routed_model = None
+            route_reason = None
+
+        d = self._json(chosen_model, JUDGE_INSTRUCTIONS, user_input, "verdict", JUDGE_SCHEMA)
         n = len(evidence.sources)
         return Verdict(
             verdict=d["verdict"],
@@ -196,6 +217,8 @@ class OpenAIBackend:
             explanation=d["explanation"].strip(),
             correction=(d.get("correction") or None),
             used_sources=[i for i in d["used_sources"] if 1 <= i <= n],
+            routed_model=routed_model,
+            route_reason=route_reason,
         )
 
 

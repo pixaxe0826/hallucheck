@@ -25,27 +25,41 @@ def _env(name: str, default: str) -> str:
     return value or default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    val = os.environ.get(name, "").strip().lower()
+    if not val:
+        return default
+    return val not in ("0", "false", "no", "off")
+
+
 @dataclass
 class Settings:
-    extract_model: str      # 주장 분해
-    search_model: str       # 근거 검색 (OpenAI web_search)
-    judge_model: str        # 판정
+    extract_model: str      # 주장 분해 (기본: gpt-6-luna)
+    search_model: str       # 웹 근거 검색 (기본: gpt-6-luna)
+    judge_model: str        # 기본 판정 / 라우터 비활성 시 판정 모델 (기본: gpt-6.1-terra)
     search_provider: str    # "openai" | "gemini"
     gemini_model: str
-    reasoning_effort: str   # "", "minimal", "low", "medium", "high"
+    reasoning_effort: str   # "none", "low", "medium", "high" 등
     max_claims: int
     max_workers: int
     hotkey: str
     report_dir: Path
     local_hotkey: str = "ctrl+alt+j"
+    luna_model: str = "gpt-6-luna"
+    terra_model: str = "gpt-6.1-terra"
+    sol_model: str = "gpt-6.1-sol"
+    dynamic_routing: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv()
+        luna = _env("HC_LUNA_MODEL", "gpt-6-luna")
+        terra = _env("HC_TERRA_MODEL", "gpt-6.1-terra")
+        sol = _env("HC_SOL_MODEL", "gpt-6.1-sol")
         return cls(
-            extract_model=_env("HC_EXTRACT_MODEL", "gpt-5.4-mini"),
-            search_model=_env("HC_SEARCH_MODEL", "gpt-5.4-mini"),
-            judge_model=_env("HC_JUDGE_MODEL", "gpt-5.4"),
+            extract_model=_env("HC_EXTRACT_MODEL", luna),
+            search_model=_env("HC_SEARCH_MODEL", luna),
+            judge_model=_env("HC_JUDGE_MODEL", terra),
             search_provider=_env("HC_SEARCH_PROVIDER", "openai").lower(),
             gemini_model=_env("HC_GEMINI_MODEL", "gemini-2.5-flash"),
             reasoning_effort=_env("HC_REASONING_EFFORT", "low").lower(),
@@ -54,4 +68,8 @@ class Settings:
             hotkey=_env("HC_HOTKEY", "ctrl+alt+h"),
             report_dir=Path(_env("HC_REPORT_DIR", str(ROOT / "reports"))),
             local_hotkey=_env("HC_LOCAL_HOTKEY", "ctrl+alt+j"),
+            luna_model=luna,
+            terra_model=terra,
+            sol_model=sol,
+            dynamic_routing=_env_bool("HC_DYNAMIC_ROUTING", True),
         )
