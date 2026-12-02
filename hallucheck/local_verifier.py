@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 from .citations import ParsedCitation, parse_citations_regex
-from .config import Settings
+from .config import Settings, get_gemini_api_key, get_openai_api_key, has_any_llm_api_key
 from .documents import (
     DocumentChunk,
     LocatorResult,
@@ -29,6 +29,7 @@ from .documents import (
     make_open_uri,
     resolve_locator,
 )
+from .llm_client import generate_gemini_json, is_gemini_model, make_gemini_client, make_openai_client
 from .permissions import PermissionManager
 from .resolver import FileResolution, FileResolver
 from .router import TerraModelRouter, reasoning_kwargs_for_model
@@ -402,13 +403,11 @@ def search_anywhere_in_doc(
 # ──────────────────────────── LLM 보조 의미 판정기 ────────────────────────────
 
 class LocalLLMJudge:
-    def __init__(self, settings: Settings, client=None):
-        if client is None:
-            from openai import OpenAI
-            client = OpenAI()
+    def __init__(self, settings: Settings, client=None, gemini_client=None):
         self.settings = settings
-        self.client = client
-        self.router = TerraModelRouter(self.client, settings)
+        self.client = client if client is not None else (make_openai_client() if get_openai_api_key() else None)
+        self.gemini_client = gemini_client if gemini_client is not None else (make_gemini_client() if get_gemini_api_key() else None)
+        self.router = TerraModelRouter(self.client, settings, gemini_client=self.gemini_client)
 
     def judge_passage(
         self,
@@ -423,7 +422,7 @@ class LocalLLMJudge:
             source_kind=source_kind,
             locator_desc=locator_desc,
         )
-        # 대용량/복잡 문서나 코드 항목이 Sol로 라우팅된 경우 최대 32,000자까지 원문 허용
+        # 대용량/복잡 문서나 코드 항목이 Sol/Pro 티어로 라우팅된 경우 최대 32,000자까지 원문 허용
         max_chars = {"luna": 8000, "terra": 16000, "sol": 32000}.get(decision.tier, 16000)
         clipped = passage[:max_chars]
 
@@ -432,14 +431,25 @@ class LocalLLMJudge:
             effort = "medium"
 
         user_input = f"## 검증할 주장\n{claim}\n\n## 인용된 로컬 문서/코드 항목 원문\n{clipped}"
-        resp = self.client.responses.create(
-            model=decision.model,
-            instructions=LOCAL_JUDGE_INSTRUCTIONS,
-            input=user_input,
-            text={"format": {"type": "json_schema", "name": "local_verdict", "schema": LOCAL_JUDGE_SCHEMA, "strict": True}},
-            **reasoning_kwargs_for_model(decision.model, effort),
-        )
-        data = json.loads(resp.output_text)
+        if is_gemini_model(decision.model):
+            data = generate_gemini_json(
+                decision.model,
+                LOCAL_JUDGE_INSTRUCTIONS,
+                user_input,
+                LOCAL_JUDGE_SCHEMA,
+                gemini_client=self.gemini_client,
+            )
+        else:
+            if self.client is None:
+                raise RuntimeError(f"'{decision.model}' 모델 호출에는 OpenAI API 키가 필요합니다.")
+            resp = self.client.responses.create(
+                model=decision.model,
+                instructions=LOCAL_JUDGE_INSTRUCTIONS,
+                input=user_input,
+                text={"format": {"type": "json_schema", "name": "local_verdict", "schema": LOCAL_JUDGE_SCHEMA, "strict": True}},
+                **reasoning_kwargs_for_model(decision.model, effort),
+            )
+            data = json.loads(resp.output_text)
         data["routed_model"] = decision.model
         data["routed_tier"] = decision.tier
         data["route_reason"] = decision.reason
@@ -790,7 +800,7 @@ def run_local_check(
                 doc_cache[fr.resolved_path] = load_document(fr.resolved_path)
 
         llm_judge: LocalLLMJudge | None = None
-        if use_llm and os.environ.get("OPENAI_API_KEY"):
+        if use_llm and has_any_llm_api_key():
             try:
                 llm_judge = LocalLLMJudge(settings)
             except Exception:

@@ -108,35 +108,45 @@ def windows_permission_dialog(
         except OSError:
             pass
 
+    from .ui_scale import UIScale, clamp_window_pos, enable_high_dpi, get_work_area
+
+    enable_high_dpi()
     root = tk.Tk()
+    ui = UIScale.from_root(root)
     root.title("🔒 hallucheck — 로컬 폴더 접근 권한 요청")
     root.attributes("-topmost", True)
-    root.resizable(False, False)
+    root.resizable(True, True)
 
-    w, h = 560, 360
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    root.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 3}")
+    w, h = ui.px(580), ui.px(370)
+    left, top, right, bottom = get_work_area()
+    x, y = clamp_window_pos(left + ((right - left) - w) // 2, top + ((bottom - top) - h) // 3, w, h, (left, top, right, bottom))
+    root.geometry(f"{w}x{h}+{x}+{y}")
 
-    pad = {"padx": 16}
+    pad = {"padx": ui.px(16)}
     tk.Label(
         root,
         text="AI 답변의 로컬 파일 인용을 검증하기 위해 폴더 읽기 권한이 필요합니다.",
-        font=("Malgun Gothic", 10, "bold"),
+        font=ui.f_md_b,
         anchor="w",
         justify="left",
-    ).pack(fill="x", pady=(14, 4), **pad)
+    ).pack(fill="x", pady=(ui.px(14), ui.px(4)), **pad)
 
     refs_preview = ", ".join(file_refs[:5]) + (f" 외 {len(file_refs) - 5}개" if len(file_refs) > 5 else "")
     info_text = reason or (f"확인 요청된 파일: {refs_preview}" if refs_preview else "검증할 문서가 들어 있는 폴더를 선택해 주세요.")
-    tk.Label(root, text=info_text, fg="#4a5568", wraplength=520, anchor="w", justify="left").pack(fill="x", pady=(0, 8), **pad)
+    tk.Label(root, text=info_text, fg="#4a5568", font=ui.f_sm, wraplength=w - ui.px(36), anchor="w", justify="left").pack(
+        fill="x", pady=(0, ui.px(8)), **pad
+    )
+
+    btn_frame = tk.Frame(root)
+    btn_frame.pack(fill="x", side="bottom", pady=ui.px(14), **pad)
+
+    warn_label = tk.Label(root, text="", fg="#c53030", font=ui.f_xs_b, anchor="w")
+    warn_label.pack(fill="x", side="bottom", pady=(ui.px(4), 0), **pad)
 
     list_frame = tk.Frame(root)
     list_frame.pack(fill="both", expand=True, **pad)
-    listbox = tk.Listbox(list_frame, height=5, font=("Consolas", 9))
+    listbox = tk.Listbox(list_frame, height=5, font=ui.f_mono)
     listbox.pack(side="left", fill="both", expand=True)
-
-    warn_label = tk.Label(root, text="", fg="#c53030", font=("Malgun Gothic", 9, "bold"), anchor="w")
-    warn_label.pack(fill="x", pady=(4, 0), **pad)
 
     def refresh_list() -> None:
         listbox.delete(0, tk.END)
@@ -165,9 +175,9 @@ def windows_permission_dialog(
         refresh_list()
 
     side_btns = tk.Frame(list_frame)
-    side_btns.pack(side="right", fill="y", padx=(8, 0))
-    tk.Button(side_btns, text="📂 폴더 추가...", width=13, command=on_add_folder).pack(pady=(0, 6))
-    tk.Button(side_btns, text="제거", width=13, command=on_remove_selected).pack()
+    side_btns.pack(side="right", fill="y", padx=(ui.px(8), 0))
+    tk.Button(side_btns, text="📂 폴더 추가...", font=ui.f_xs, width=13, command=on_add_folder).pack(pady=(0, ui.px(6)))
+    tk.Button(side_btns, text="제거", font=ui.f_xs, width=13, command=on_remove_selected).pack()
 
     def finish(scope: str) -> None:
         if scope != "deny" and not selected_dirs:
@@ -179,26 +189,27 @@ def windows_permission_dialog(
         result.scope = scope
         root.destroy()
 
-    btn_frame = tk.Frame(root)
-    btn_frame.pack(fill="x", pady=14, **pad)
     tk.Button(
         btn_frame,
         text="✅ 이번 1회만 허용",
         bg="#2b6cb0",
         fg="white",
-        font=("Malgun Gothic", 9, "bold"),
-        padx=12,
-        pady=5,
+        font=ui.f_sm_b,
+        padx=ui.px(12),
+        pady=ui.px(6),
         command=lambda: finish("once"),
-    ).pack(side="left", padx=(0, 8))
+    ).pack(side="left", padx=(0, ui.px(8)))
     tk.Button(
         btn_frame,
         text="🔓 이번 세션 동안 허용",
-        padx=12,
-        pady=5,
+        font=ui.f_sm,
+        padx=ui.px(12),
+        pady=ui.px(6),
         command=lambda: finish("session"),
-    ).pack(side="left", padx=(0, 8))
-    tk.Button(btn_frame, text="거부", padx=12, pady=5, command=lambda: finish("deny")).pack(side="right")
+    ).pack(side="left", padx=(0, ui.px(8)))
+    tk.Button(btn_frame, text="거부", font=ui.f_sm, padx=ui.px(12), pady=ui.px(6), command=lambda: finish("deny")).pack(
+        side="right"
+    )
 
     refresh_list()
     root.protocol("WM_DELETE_WINDOW", lambda: finish("deny"))

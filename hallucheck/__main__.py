@@ -162,11 +162,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-open", action="store_true", help="브라우저로 리포트를 열지 않음")
     p.add_argument("--copy-prompt", "-p", action="store_true", help="검증 결과를 구현 세션 전달용 프롬프트로 묶어 클립보드에 자동 복사")
     p.add_argument("--history", action="store_true", help="저장된 이전 검증 기록 목록 출력")
+    p.add_argument("--settings", action="store_true", help="API 키 · 검증 모델 · 화면 크기 GUI 설정창 열기")
     args = p.parse_args(argv)
 
     if args.mcp:
         from .mcp_server import main as mcp_main
         mcp_main()
+        return 0
+
+    if args.settings:
+        from .settings_dialog import SettingsDialog
+        SettingsDialog().run()
         return 0
 
     if args.install_claude:

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .config import Settings
+from .llm_client import generate_gemini_json, is_gemini_model
 
 TIERS = ("luna", "terra", "sol")
 
@@ -79,10 +80,11 @@ def _build_preview(text: str, head: int = 1400, tail: int = 800) -> str:
 
 
 class TerraModelRouter:
-    """Terra 모델을 사용해 건별로 luna / terra / sol 중 어떤 판정 모델을 부를지 결정한다."""
+    """표준/라우터 모델(Terra 또는 Gemini Flash 등)을 사용해 건별로 luna / terra / sol 중 어떤 판정 모델을 부를지 결정한다."""
 
-    def __init__(self, client: Any, settings: Settings):
+    def __init__(self, client: Any, settings: Settings, gemini_client: Any = None):
         self.client = client
+        self.gemini_client = gemini_client
         self.settings = settings
 
     def model_for_tier(self, tier: str) -> str:
@@ -114,6 +116,27 @@ class TerraModelRouter:
             f"- 검증할 주장: {claim}\n\n"
             f"## 원본 근거 미리보기\n{preview or '(원본 없음)'}"
         )
+
+        if is_gemini_model(self.settings.terra_model):
+            try:
+                data = generate_gemini_json(
+                    self.settings.terra_model,
+                    ROUTER_INSTRUCTIONS,
+                    router_input,
+                    ROUTER_SCHEMA,
+                    gemini_client=self.gemini_client,
+                )
+                tier = data.get("tier", "terra")
+                if tier not in TIERS:
+                    tier = "terra"
+                reason = (data.get("reason") or "").strip() or f"{tier} 선택"
+                return RouteDecision(tier=tier, model=self.model_for_tier(tier), reason=reason)
+            except Exception as e:
+                return RouteDecision(
+                    tier="terra",
+                    model=self.settings.terra_model,
+                    reason=f"라우터 폴백 ({type(e).__name__})",
+                )
 
         try:
             resp = self._call_terra_router(router_input, effort="none")

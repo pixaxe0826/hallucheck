@@ -4,9 +4,17 @@ from __future__ import annotations
 import json
 import os
 import re
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from .config import Settings
+from .config import Settings, get_gemini_api_key, get_openai_api_key, has_any_llm_api_key
+from .llm_client import (
+    generate_gemini_json,
+    is_gemini_model,
+    make_gemini_client,
+    make_openai_client,
+    normalize_gemini_model_id,
+)
 from .models import Claim, Evidence, Source, Verdict, VERDICTS
 from .router import TerraModelRouter, reasoning_kwargs_for_model
 
@@ -114,19 +122,24 @@ def _reasoning_kwargs(model: str, effort: str) -> dict:
 
 class OpenAIBackend:
     def __init__(self, settings: Settings):
-        from openai import OpenAI
-
-        if not os.environ.get("OPENAI_API_KEY"):
-            raise RuntimeError("OPENAI_API_KEY가 없습니다. 환경변수나 .env 파일에 설정하세요.")
+        if not has_any_llm_api_key():
+            raise RuntimeError("OpenAI 또는 Gemini API 키가 없습니다. 오버레이의 [⚙️ 설정] 창이나 .env 파일에서 설정해 주세요.")
         self.s = settings
-        self.client = OpenAI()
-        self._router = TerraModelRouter(self.client, settings)
+        self.client = make_openai_client() if get_openai_api_key() else None
+        self._gemini_client = make_gemini_client() if get_gemini_api_key() else None
+        self._router = TerraModelRouter(self.client, settings, gemini_client=self._gemini_client)
         self._gemini = None
-        if settings.search_provider == "gemini":
-            self._gemini = _GeminiSearch(settings.gemini_model)
+        use_gem_search = (
+            settings.search_provider == "gemini"
+            or is_gemini_model(settings.search_model)
+            or (self.client is None and self._gemini_client is not None)
+        )
+        if use_gem_search:
+            g_search_model = settings.search_model if is_gemini_model(settings.search_model) else settings.gemini_model
+            self._gemini = _GeminiSearch(g_search_model, client=self._gemini_client)
 
     def describe(self) -> str:
-        search = f"gemini:{self.s.gemini_model}" if self._gemini else f"openai:{self.s.search_model}"
+        search = f"gemini:{self._gemini.model}" if self._gemini else f"openai:{self.s.search_model}"
         if getattr(self, "_router", None) and self.s.dynamic_routing:
             judge_desc = f"동적라우팅({self.s.terra_model}→{self.s.luna_model}/{self.s.terra_model}/{self.s.sol_model})"
         else:
@@ -134,6 +147,16 @@ class OpenAIBackend:
         return f"분해={self.s.extract_model} · 검색={search} · 판정={judge_desc}"
 
     def _json(self, model: str, instructions: str, user_input: str, name: str, schema: dict) -> dict:
+        if is_gemini_model(model):
+            return generate_gemini_json(
+                model,
+                instructions,
+                user_input,
+                schema,
+                gemini_client=getattr(self, "_gemini_client", None),
+            )
+        if self.client is None:
+            raise RuntimeError(f"'{model}' 모델 호출에는 OpenAI API 키가 필요합니다. [⚙️ 설정]에서 키를 입력하거나 Gemini 모델로 변경하세요.")
         resp = self.client.responses.create(
             model=model,
             instructions=instructions,
@@ -223,20 +246,16 @@ class OpenAIBackend:
 
 
 class _GeminiSearch:
-    """선택 사항: Gemini + Google 검색 그라운딩으로 근거 수집. `pip install google-genai` 필요."""
+    """Gemini + Google 검색 그라운딩으로 근거 수집. `pip install google-genai` 필요."""
 
-    def __init__(self, model: str):
+    def __init__(self, model: str, client: Any = None):
         try:
-            from google import genai
             from google.genai import types
         except ImportError as e:  # pragma: no cover
             raise RuntimeError("Gemini 검색을 쓰려면 `pip install google-genai`가 필요합니다.") from e
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-        if not key:
-            raise RuntimeError("GEMINI_API_KEY가 없습니다.")
         self.types = types
-        self.client = genai.Client(api_key=key)
-        self.model = model
+        self.client = client or make_gemini_client()
+        self.model = normalize_gemini_model_id(model)
 
     def search(self, claim: str) -> Evidence:
         t = self.types

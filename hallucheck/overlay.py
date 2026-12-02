@@ -1,16 +1,14 @@
 """항상 위(Always-on-top) 오버레이 사이드바 UI.
 
 기능:
-- 화면 오른쪽 가장자리(작업표시줄 제외 영역)에 도킹되는 슬림 오버레이 창 + '» 접기' 플로팅 알약(pill) 모드
-- 방식 ②: 클립보드 시퀀스 번호 감시 → Claude/ChatGPT에서 복사(📋) 클릭 즉시 자동 검증 및 자동 펼침
-- 온디맨드 폴더 권한 바 내장 (+세션 허용 / +1회 허용 / 전체 회수) 및 메인 스레드 안전 권한 승인 모달
-- 로컬 인용 검증 카드(파일/페이지/줄 열기, 탐색기 열기, 수치 충돌 강조, 원문 발췌) + 웹 팩트체크 카드 통합 표시
-- MCP 서버/CLI 실행 결과도 실시간 동기화(.latest_event.json)하여 브라우저 새 탭 폭탄 없이 오버레이에 즉시 표시
+- 4K / QHD / FHD 모니터 해상도 및 Windows DPI 자동 감지 스케일링(UIScale) 적용
+- 화면 오른쪽 가장자리 도킹 슬림 오버레이 창 + 드래그로 자유롭게 위치 이동 가능한 '» 접기' 플로팅 알약(pill) 버튼
+- 상단 [⚙️ 설정] 버튼으로 OpenAI / Gemini API 키, 검증 모델(동적 라우팅), 화면 글자 크기 배율 즉시 변경
+- 클립보드 복사(📋) 감시(기본 꺼짐), 이전 검증 기록 서랍, 온디맨드/영속 폴더 권한 바, 피드백 프롬프트 원클릭 복사
+- MCP 서버/CLI 실행 결과도 실시간 동기화(.latest_event.json)하여 오버레이에 즉시 표시
 """
 from __future__ import annotations
 
-import ctypes
-import ctypes.wintypes as wt
 import json
 import os
 import queue
@@ -36,9 +34,15 @@ from .models import ICON as WEB_ICON, LABEL as WEB_LABEL, CheckReport
 from .permissions import PermissionManager, PromptDecision, _looks_suspicious_dir, default_permissions_file
 from .pipeline import make_backend, run_check
 from .report import save_report
+from .ui_scale import (
+    UIScale,
+    clamp_window_pos,
+    enable_high_dpi,
+    get_work_area,
+    load_ui_state,
+    save_ui_state,
+)
 from .winutil import get_clipboard_text, set_clipboard_text
-
-SPI_GETWORKAREA = 0x0030
 
 CARD_COLORS = {
     # 로컬 인용 판정 색상
@@ -64,29 +68,6 @@ MODE_CHOICES = [
     ("local_det_only", "로컬 결정적 전용 (API 비용 0원)"),
     ("all_auto", "모든 답변 자동 (로컬 + 웹 팩트체크)"),
 ]
-
-
-def enable_high_dpi() -> None:
-    try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-        return
-    except Exception:
-        pass
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        pass
-
-
-def get_work_area() -> tuple[int, int, int, int]:
-    """주 모니터의 작업표시줄을 제외한 영역 (left, top, right, bottom) 반환."""
-    rect = wt.RECT()
-    try:
-        if ctypes.windll.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
-            return rect.left, rect.top, rect.right, rect.bottom
-    except Exception:
-        pass
-    return 0, 0, 1920, 1040
 
 
 def event_file_path(report_dir: Path) -> Path:
@@ -162,11 +143,16 @@ class OverlayApp:
         self.root.attributes("-alpha", self._opacities[self._opacity_idx])
         self.root.configure(bg="#0f172a")
 
+        # 해상도 및 DPI 기반 스케일 산출
+        self.ui = UIScale.from_root(self.root, ui_zoom=self.settings.ui_scale)
+        self.ui.apply_global_styles(self.root, ttk)
+
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._busy = threading.Lock()
         self._collapsed = False
         self._pill_badge_text = "🔎 대기 중"
         self._last_html_path: Path | None = None
+        self._last_report_kind: str | None = None
         self._latest_feedback_prompt: str = ""
         self._last_copied_text: str = ""
         self._history_entries: list[HistoryEntry] = []
@@ -174,7 +160,20 @@ class OverlayApp:
         self._last_event_ts: float = self._read_initial_event_ts()
         self._last_hb_write: float = 0.0
 
-        # 메인 Tk 스레드 모달로 연결된 안전한 권한 매니저 (이전 실행에서 허용한 세션 폴더 자동 복원!)
+        # 접힌 플로팅 버튼(pill) 드래그 상태 및 이전 저장 좌표 복원
+        ui_state = load_ui_state(self.settings.report_dir)
+        if "pill_x" in ui_state and "pill_y" in ui_state:
+            try:
+                self._pill_pos: tuple[int, int] | None = (int(ui_state["pill_x"]), int(ui_state["pill_y"]))
+            except (TypeError, ValueError):
+                self._pill_pos = None
+        else:
+            self._pill_pos = None
+        self._pill_press_root = (0, 0)
+        self._pill_win_origin = (0, 0)
+        self._pill_dragged = False
+
+        # 메인 Tk 스레드 모달로 연결된 안전한 권한 매니저 (이전 실행에서 허용한 세션 폴더 자동 복원)
         self.permissions = PermissionManager(
             allow_prompt=True,
             prompt_fn=self._threadsafe_permission_prompt,
@@ -182,13 +181,14 @@ class OverlayApp:
         )
         self.tracker = ClipboardTracker(debounce_sec=0.18)
 
-        # 상태 변수 (복사 자동 감시는 기본값 꺼짐!)
-        self.watch_var = tk.BooleanVar(value=self.settings.auto_watch)
-        self.auto_expand_var = tk.BooleanVar(value=True)
-        self.mode_var = tk.StringVar(value=MODE_CHOICES[0][1])
+        # 상태 변수 (복사 자동 감시는 기본값 꺼짐)
+        self.watch_var = tk.BooleanVar(master=self.root, value=self.settings.auto_watch)
+        self.auto_expand_var = tk.BooleanVar(master=self.root, value=True)
+        self.mode_var = tk.StringVar(master=self.root, value=MODE_CHOICES[0][1])
 
         self._drag_offset = (0, 0)
-        self._expanded_width = 430
+        left, _, right, _ = get_work_area()
+        self._expanded_width = self.ui.sidebar_width(max(800, right - left))
         self._build_ui()
         self._refresh_perm_label()
         self.refresh_history()
@@ -220,38 +220,52 @@ class OverlayApp:
     def _build_ui(self) -> None:
         tk = self.tk
         ttk = self.ttk
+        ui = self.ui
+        sidebar_wrap = self._expanded_width - ui.px(30)
 
-        # 1) 접힌 상태의 미니 플로팅 알약(pill) 프레임
-        self.pill_frame = tk.Frame(self.root, bg="#1e293b", bd=1, relief="solid")
-        self.pill_btn = tk.Button(
+        # 1) 접힌 상태의 미니 플로팅 알약(pill) 프레임 — 드래그 이동 및 클릭 펼침 모두 지원!
+        self.pill_frame = tk.Frame(
+            self.root,
+            bg="#1e293b",
+            highlightbackground="#475569",
+            highlightthickness=max(1, ui.px(1.5)),
+        )
+        self.pill_btn = tk.Label(
             self.pill_frame,
-            text="🔎 대기 중  «",
+            text=f"⠿ {self._pill_badge_text}  «",
             bg="#1e293b",
             fg="#f8fafc",
-            activebackground="#334155",
-            activeforeground="#ffffff",
-            bd=0,
-            font=("Malgun Gothic", 9, "bold"),
+            font=ui.f_md_b,
             cursor="hand2",
-            padx=10,
-            pady=6,
-            command=self.expand,
+            padx=ui.px(15),
+            pady=ui.px(8),
         )
         self.pill_btn.pack(fill="both", expand=True)
+        for pw in (self.pill_frame, self.pill_btn):
+            pw.bind("<ButtonPress-1>", self._on_pill_press)
+            pw.bind("<B1-Motion>", self._on_pill_drag)
+            pw.bind("<ButtonRelease-1>", self._on_pill_release)
+        self.pill_btn.bind("<Enter>", lambda _: self.pill_btn.config(bg="#334155"))
+        self.pill_btn.bind("<Leave>", lambda _: self.pill_btn.config(bg="#1e293b"))
 
         # 2) 펼쳐진 상태의 전체 사이드바 프레임
-        self.main_frame = tk.Frame(self.root, bg="#f1f5f9", highlightbackground="#334155", highlightthickness=1)
+        self.main_frame = tk.Frame(
+            self.root,
+            bg="#f1f5f9",
+            highlightbackground="#334155",
+            highlightthickness=max(1, ui.px(1)),
+        )
         self.main_frame.pack(fill="both", expand=True)
 
-        # 상단 헤더 바 (드래그 이동 + 우측 도킹 + 투명도 + 접기 + 닫기)
-        header = tk.Frame(self.main_frame, bg="#0f172a", padx=10, pady=7)
+        # 상단 헤더 바 (드래그 이동 + 설정 + 우측 도킹 + 투명도 + 접기 + 닫기)
+        header = tk.Frame(self.main_frame, bg="#0f172a", padx=ui.px(10), pady=ui.px(8))
         header.pack(fill="x")
         title_lbl = tk.Label(
             header,
-            text="🔎 hallucheck 오버레이",
+            text="🔎 hallucheck",
             bg="#0f172a",
             fg="#f8fafc",
-            font=("Malgun Gothic", 10, "bold"),
+            font=ui.f_lg_b,
             cursor="fleur",
         )
         title_lbl.pack(side="left")
@@ -260,16 +274,38 @@ class OverlayApp:
             w.bind("<B1-Motion>", self._on_drag_move)
             w.bind("<Double-Button-1>", lambda _: self.dock_right())
 
-        btn_style = {"bg": "#1e293b", "fg": "#e2e8f0", "bd": 0, "padx": 7, "pady": 2, "font": ("Malgun Gothic", 8), "cursor": "hand2"}
-        tk.Button(header, text="✕", command=self.close, **btn_style).pack(side="right", padx=(4, 0))
-        tk.Button(header, text="» 접기", command=self.collapse, **btn_style).pack(side="right", padx=(4, 0))
-        self.opacity_btn = tk.Button(header, text="96%", command=self._cycle_opacity, **btn_style)
-        self.opacity_btn.pack(side="right", padx=(4, 0))
-        tk.Button(header, text="⇥ 우측고정", command=self.dock_right, **btn_style).pack(side="right")
+        btn_style = {
+            "bg": "#1e293b",
+            "fg": "#e2e8f0",
+            "bd": 0,
+            "padx": ui.px(7),
+            "pady": ui.px(3),
+            "font": ui.f_xs,
+            "cursor": "hand2",
+        }
+        tk.Button(header, text="✕", command=self.close, **btn_style).pack(side="right", padx=(ui.px(4), 0))
+        tk.Button(header, text="» 접기", command=self.collapse, **btn_style).pack(side="right", padx=(ui.px(4), 0))
+        cur_alpha_pct = f"{int(self._opacities[self._opacity_idx] * 100)}%"
+        self.opacity_btn = tk.Button(header, text=cur_alpha_pct, command=self._cycle_opacity, **btn_style)
+        self.opacity_btn.pack(side="right", padx=(ui.px(4), 0))
+        tk.Button(header, text="⇥ 고정", command=self.dock_right, **btn_style).pack(side="right", padx=(ui.px(4), 0))
+        self.settings_btn = tk.Button(
+            header,
+            text="⚙️ 설정",
+            bg="#1d4ed8",
+            fg="#ffffff",
+            bd=0,
+            padx=ui.px(8),
+            pady=ui.px(3),
+            font=ui.f_xs_b,
+            cursor="hand2",
+            command=self.open_settings,
+        )
+        self.settings_btn.pack(side="right")
 
-        # 복사 감시 설정 바
-        ctrl = tk.Frame(self.main_frame, bg="#ffffff", padx=10, pady=8)
-        ctrl.pack(fill="x", pady=(0, 1))
+        # 복사 감시 및 검증 실행 바
+        ctrl = tk.Frame(self.main_frame, bg="#ffffff", padx=ui.px(10), pady=ui.px(8))
+        ctrl.pack(fill="x", pady=(0, max(1, ui.px(1))))
 
         row1 = tk.Frame(ctrl, bg="#ffffff")
         row1.pack(fill="x")
@@ -279,7 +315,7 @@ class OverlayApp:
             variable=self.watch_var,
             command=self._on_watch_toggled,
             bg="#ffffff",
-            font=("Malgun Gothic", 9, "bold"),
+            font=ui.f_sm_b,
             anchor="w",
         ).pack(side="left")
         tk.Checkbutton(
@@ -287,7 +323,7 @@ class OverlayApp:
             text="검증 시 자동 펼침",
             variable=self.auto_expand_var,
             bg="#ffffff",
-            font=("Malgun Gothic", 8),
+            font=ui.f_xs,
             fg="#475569",
         ).pack(side="right")
 
@@ -296,100 +332,117 @@ class OverlayApp:
             textvariable=self.mode_var,
             values=[lbl for _, lbl in MODE_CHOICES],
             state="readonly",
-            font=("Malgun Gothic", 8),
+            font=ui.f_sm,
         )
-        mode_combo.pack(fill="x", pady=(5, 6))
+        mode_combo.pack(fill="x", pady=(ui.px(5), ui.px(6)))
 
         act_row = tk.Frame(ctrl, bg="#ffffff")
         act_row.pack(fill="x")
-        tk.Button(
-            act_row,
-            text="📎 로컬 검증",
-            bg="#2563eb",
-            fg="#ffffff",
-            bd=0,
-            padx=8,
-            pady=4,
-            font=("Malgun Gothic", 8, "bold"),
-            cursor="hand2",
-            command=lambda: self.trigger_manual("local"),
-        ).pack(side="left", padx=(0, 4))
-        tk.Button(
-            act_row,
-            text="🌐 웹 검증",
-            bg="#e2e8f0",
-            fg="#1e293b",
-            bd=0,
-            padx=7,
-            pady=4,
-            font=("Malgun Gothic", 8),
-            cursor="hand2",
-            command=lambda: self.trigger_manual("web"),
-        ).pack(side="left", padx=(0, 4))
-        self.history_btn = tk.Button(
-            act_row,
-            text="🕘 기록 (0)",
-            bg="#e0e7ff",
-            fg="#3730a3",
-            bd=0,
-            padx=7,
-            pady=4,
-            font=("Malgun Gothic", 8, "bold"),
-            cursor="hand2",
-            command=self.toggle_history_drawer,
-        )
-        self.history_btn.pack(side="left", padx=(0, 4))
         self.open_rep_btn = tk.Button(
             act_row,
             text="📄 전체창",
             bg="#e2e8f0",
             fg="#1e293b",
             bd=0,
-            padx=7,
-            pady=4,
-            font=("Malgun Gothic", 8),
-            state="disabled",
+            padx=ui.px(8),
+            pady=ui.px(5),
+            font=ui.f_xs,
+            state="normal" if (self._last_html_path and self._last_html_path.exists()) else "disabled",
             cursor="hand2",
             command=self._open_full_report,
         )
         self.open_rep_btn.pack(side="right")
+        tk.Button(
+            act_row,
+            text="📎 로컬 검증",
+            bg="#2563eb",
+            fg="#ffffff",
+            bd=0,
+            padx=ui.px(9),
+            pady=ui.px(5),
+            font=ui.f_sm_b,
+            cursor="hand2",
+            command=lambda: self.trigger_manual("local"),
+        ).pack(side="left", padx=(0, ui.px(5)))
+        tk.Button(
+            act_row,
+            text="🌐 웹 검증",
+            bg="#e2e8f0",
+            fg="#1e293b",
+            bd=0,
+            padx=ui.px(8),
+            pady=ui.px(5),
+            font=ui.f_sm,
+            cursor="hand2",
+            command=lambda: self.trigger_manual("web"),
+        ).pack(side="left", padx=(0, ui.px(5)))
+        self.history_btn = tk.Button(
+            act_row,
+            text=f"🕘 기록 ({len(self._history_entries)})",
+            bg="#e0e7ff",
+            fg="#3730a3",
+            bd=0,
+            padx=ui.px(8),
+            pady=ui.px(5),
+            font=ui.f_xs_b,
+            cursor="hand2",
+            command=self.toggle_history_drawer,
+        )
+        self.history_btn.pack(side="left")
 
         # 폴더 권한 관리 바
-        perm_bar = tk.Frame(self.main_frame, bg="#f8fafc", padx=10, pady=6)
-        perm_bar.pack(fill="x", pady=(1, 1))
+        perm_bar = tk.Frame(self.main_frame, bg="#f8fafc", padx=ui.px(10), pady=ui.px(7))
+        perm_bar.pack(fill="x", pady=(max(1, ui.px(1)), max(1, ui.px(1))))
         perm_top = tk.Frame(perm_bar, bg="#f8fafc")
         perm_top.pack(fill="x")
-        tk.Label(perm_top, text="🔒 폴더 권한", bg="#f8fafc", fg="#334155", font=("Malgun Gothic", 8, "bold")).pack(side="left")
-        pbtn = {"bd": 0, "padx": 6, "pady": 1, "font": ("Malgun Gothic", 8), "cursor": "hand2"}
-        tk.Button(perm_top, text="회수", bg="#fee2e2", fg="#991b1b", command=self._revoke_all_folders, **pbtn).pack(side="right")
+        tk.Label(perm_top, text="🔒 폴더 권한", bg="#f8fafc", fg="#334155", font=ui.f_sm_b).pack(side="left")
+        pbtn = {"bd": 0, "padx": ui.px(7), "pady": ui.px(2), "font": ui.f_xs_b, "cursor": "hand2"}
+        tk.Button(perm_top, text="회수", bg="#fee2e2", fg="#991b1b", command=self._revoke_all_folders, **pbtn).pack(
+            side="right"
+        )
         tk.Button(
             perm_top, text="+ 1회", bg="#dbeafe", fg="#1e40af", command=lambda: self._pick_and_grant("once"), **pbtn
-        ).pack(side="right", padx=(0, 4))
+        ).pack(side="right", padx=(0, ui.px(4)))
         tk.Button(
             perm_top, text="+ 세션", bg="#dcfce7", fg="#166534", command=lambda: self._pick_and_grant("session"), **pbtn
-        ).pack(side="right", padx=(0, 4))
+        ).pack(side="right", padx=(0, ui.px(4)))
 
         self.perm_status_lbl = tk.Label(
             perm_bar,
             text="허용된 폴더 없음 (검증 시 승인 창이 뜹니다)",
             bg="#f8fafc",
             fg="#64748b",
-            font=("Malgun Gothic", 8),
+            font=ui.f_xs,
             anchor="w",
             justify="left",
-            wraplength=390,
+            wraplength=sidebar_wrap,
         )
-        self.perm_status_lbl.pack(fill="x", pady=(3, 0))
+        self.perm_status_lbl.pack(fill="x", pady=(ui.px(3), 0))
 
         # 접이식 이전 검증 기록(History) 서랍 패널 (기본 숨김, [🕘 기록] 클릭 시 status_lbl 바로 위에 삽입·제거됨)
-        self.history_drawer = tk.Frame(self.main_frame, bg="#ffffff", padx=10, pady=6, highlightbackground="#cbd5e1", highlightthickness=1)
+        self.history_drawer = tk.Frame(
+            self.main_frame,
+            bg="#ffffff",
+            padx=ui.px(10),
+            pady=ui.px(7),
+            highlightbackground="#cbd5e1",
+            highlightthickness=max(1, ui.px(1)),
+        )
         h_head = tk.Frame(self.history_drawer, bg="#ffffff")
-        h_head.pack(fill="x", pady=(0, 4))
-        tk.Label(h_head, text="🕘 이전 검증 기록 (클릭 시 열람)", bg="#ffffff", fg="#1e293b", font=("Malgun Gothic", 8, "bold")).pack(side="left")
-        hbtn = {"bd": 0, "padx": 6, "pady": 1, "font": ("Malgun Gothic", 8), "cursor": "hand2"}
-        tk.Button(h_head, text="닫기 ▴", bg="#f1f5f9", fg="#475569", command=self.toggle_history_drawer, **hbtn).pack(side="right")
-        tk.Button(h_head, text="🗑️ 삭제", bg="#fee2e2", fg="#991b1b", command=self._delete_selected_history, **hbtn).pack(side="right", padx=(0, 4))
-        tk.Button(h_head, text="🔄", bg="#f1f5f9", fg="#334155", command=self.refresh_history, **hbtn).pack(side="right", padx=(0, 4))
+        h_head.pack(fill="x", pady=(0, ui.px(4)))
+        tk.Label(h_head, text="🕘 이전 검증 기록 (클릭 시 열람)", bg="#ffffff", fg="#1e293b", font=ui.f_sm_b).pack(
+            side="left"
+        )
+        hbtn = {"bd": 0, "padx": ui.px(7), "pady": ui.px(2), "font": ui.f_xs, "cursor": "hand2"}
+        tk.Button(h_head, text="닫기 ▴", bg="#f1f5f9", fg="#475569", command=self.toggle_history_drawer, **hbtn).pack(
+            side="right"
+        )
+        tk.Button(h_head, text="🗑️ 삭제", bg="#fee2e2", fg="#991b1b", command=self._delete_selected_history, **hbtn).pack(
+            side="right", padx=(0, ui.px(4))
+        )
+        tk.Button(h_head, text="🔄", bg="#f1f5f9", fg="#334155", command=self.refresh_history, **hbtn).pack(
+            side="right", padx=(0, ui.px(4))
+        )
 
         h_list_wrap = tk.Frame(self.history_drawer, bg="#ffffff")
         h_list_wrap.pack(fill="x")
@@ -397,7 +450,7 @@ class OverlayApp:
         self.history_listbox = tk.Listbox(
             h_list_wrap,
             height=6,
-            font=("Malgun Gothic", 8),
+            font=ui.f_xs,
             bg="#f8fafc",
             fg="#0f172a",
             selectbackground="#2563eb",
@@ -426,54 +479,55 @@ class OverlayApp:
             text=init_msg,
             bg=init_bg,
             fg=init_fg,
-            font=("Malgun Gothic", 8),
-            padx=10,
-            pady=7,
+            font=ui.f_sm,
+            padx=ui.px(10),
+            pady=ui.px(7),
             anchor="w",
             justify="left",
-            wraplength=395,
+            wraplength=sidebar_wrap,
         )
         self.status_lbl.pack(fill="x")
 
-        # 구현 세션 전달용 피드백 프롬프트 복사 바
-        prompt_bar = tk.Frame(self.main_frame, bg="#ecfdf5", padx=10, pady=6)
-        prompt_bar.pack(fill="x", pady=(1, 0))
-        self.copy_prompt_btn = tk.Button(
-            prompt_bar,
-            text="📋 구현 세션용 피드백 프롬프트 복사",
-            bg="#94a3b8",
-            fg="#ffffff",
-            disabledforeground="#f1f5f9",
-            bd=0,
-            padx=10,
-            pady=5,
-            font=("Malgun Gothic", 8, "bold"),
-            state="disabled",
-            cursor="hand2",
-            command=self.copy_feedback_prompt,
-        )
-        self.copy_prompt_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        # 구현 세션 전달용 피드백 프롬프트 복사 바 (오른쪽 버튼을 먼저 pack하여 긴 텍스트에도 잘리지 않게 함)
+        prompt_bar = tk.Frame(self.main_frame, bg="#ecfdf5", padx=ui.px(10), pady=ui.px(6))
+        prompt_bar.pack(fill="x", pady=(max(1, ui.px(1)), 0))
+        has_prompt = bool(self._latest_feedback_prompt)
         self.view_prompt_btn = tk.Button(
             prompt_bar,
             text="🔍 보기/편집",
             bg="#d1fae5",
             fg="#065f46",
             bd=0,
-            padx=8,
-            pady=5,
-            font=("Malgun Gothic", 8),
-            state="disabled",
+            padx=ui.px(9),
+            pady=ui.px(6),
+            font=ui.f_xs_b,
+            state="normal" if has_prompt else "disabled",
             cursor="hand2",
             command=self.open_prompt_modal,
         )
         self.view_prompt_btn.pack(side="right")
+        self.copy_prompt_btn = tk.Button(
+            prompt_bar,
+            text="📋 구현 세션용 피드백 프롬프트 복사",
+            bg="#059669" if has_prompt else "#94a3b8",
+            fg="#ffffff",
+            disabledforeground="#f1f5f9",
+            bd=0,
+            padx=ui.px(10),
+            pady=ui.px(6),
+            font=ui.f_sm_b,
+            state="normal" if has_prompt else "disabled",
+            cursor="hand2",
+            command=self.copy_feedback_prompt,
+        )
+        self.copy_prompt_btn.pack(side="left", fill="x", expand=True, padx=(0, ui.px(6)))
 
         # 스크롤 가능한 결과 카드 영역
         body = tk.Frame(self.main_frame, bg="#f1f5f9")
         body.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(body, bg="#f1f5f9", highlightthickness=0)
         scrollbar = ttk.Scrollbar(body, orient="vertical", command=self.canvas.yview)
-        self.cards_frame = tk.Frame(self.canvas, bg="#f1f5f9", padx=8, pady=8)
+        self.cards_frame = tk.Frame(self.canvas, bg="#f1f5f9", padx=ui.px(8), pady=ui.px(8))
 
         self.cards_window = self.canvas.create_window((0, 0), window=self.cards_frame, anchor="nw")
         self.canvas.configure(yscrollcommand=scrollbar.set)
@@ -484,27 +538,121 @@ class OverlayApp:
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.cards_window, width=e.width))
         self.root.bind_all("<MouseWheel>", self._on_mousewheel)
 
-    # ──────────────────────────── 창 위치·접기·투명도 ────────────────────────────
+    # ──────────────────────────── 설정창 연동 및 실시간 스케일 재적용 ────────────────────────────
+
+    def open_settings(self) -> Any:
+        from .settings_dialog import SettingsDialog
+
+        return SettingsDialog(parent=self.root, on_saved=self._on_settings_saved)
+
+    def _on_settings_saved(self, new_settings: Settings) -> None:
+        old_zoom = self.settings.ui_scale
+        self.settings = new_settings
+        if old_zoom != new_settings.ui_scale:
+            self._rebuild_for_ui_scale()
+        active_desc = (
+            f"동적 라우팅 ({new_settings.luna_model} / {new_settings.terra_model} / {new_settings.sol_model})"
+            if new_settings.dynamic_routing
+            else f"고정 모델 ({new_settings.judge_model})"
+        )
+        self.status_lbl.config(
+            text=f"✅ 설정이 즉시 적용되었습니다 — {active_desc}",
+            bg="#ecfdf5",
+            fg="#065f46",
+        )
+
+    def _rebuild_for_ui_scale(self) -> None:
+        """사용자가 설정창에서 화면 글자·창 배율을 변경한 경우 재시작 없이 즉시 전체 위젯을 재구성한다."""
+        was_collapsed = self._collapsed
+        was_history_open = self._history_open
+        last_html = self._last_html_path
+        last_kind = self._last_report_kind
+
+        self.pill_frame.destroy()
+        self.main_frame.destroy()
+        self._collapsed = False
+        self._history_open = False
+
+        self.ui = UIScale.from_root(self.root, ui_zoom=self.settings.ui_scale)
+        self.ui.apply_global_styles(self.root, self.ttk)
+        left, _, right, _ = get_work_area()
+        self._expanded_width = self.ui.sidebar_width(max(800, right - left))
+
+        self._build_ui()
+        self._refresh_perm_label()
+        self.refresh_history()
+        if was_history_open:
+            self.toggle_history_drawer()
+
+        # 직전 리포트 카드가 있었다면 디스크 JSON에서 즉시 복원
+        if last_html is not None:
+            jpath = last_html.with_suffix(".json")
+            if jpath.exists():
+                try:
+                    raw = json.loads(jpath.read_text(encoding="utf-8"))
+                    if last_kind == "web":
+                        self._render_web_json(raw, last_html, source_prefix="[배율 재적용]")
+                    else:
+                        self._render_local_json(raw, last_html, source_prefix="[배율 재적용]")
+                except Exception:
+                    pass
+
+        if was_collapsed:
+            self.collapse()
+        else:
+            self.dock_right()
+
+    # ──────────────────────────── 창 위치 · 접힌 알약(pill) 드래그 이동 · 투명도 ────────────────────────────
 
     def dock_right(self) -> None:
+        ui = self.ui
         left, top, right, bottom = get_work_area()
-        work_h = max(480, bottom - top - 16)
+        self._expanded_width = ui.sidebar_width(max(800, right - left))
+        work_h = max(480, bottom - top - ui.px(16))
         w = self._expanded_width
-        x = right - w - 6
-        y = top + 8
+        x = right - w - ui.px(6)
+        y = top + ui.px(8)
         if self._collapsed:
             self.expand()
+            return
         self.root.geometry(f"{w}x{work_h}+{x}+{y}")
+
+    def _position_pill(self) -> None:
+        """접힌 플로팅 버튼의 크기를 글자 길이에 맞추고, 사용자가 옮겨둔 위치(또는 기본 우상단)에 배치한다."""
+        ui = self.ui
+        self.pill_btn.config(text=f"⠿ {self._pill_badge_text}  «")
+        self.pill_frame.update_idletasks()
+        pw = max(ui.px(188), self.pill_frame.winfo_reqwidth())
+        ph = max(ui.px(44), self.pill_frame.winfo_reqheight())
+        work = get_work_area()
+        _, top, right, _ = work
+        if self._pill_pos is not None:
+            px, py = clamp_window_pos(self._pill_pos[0], self._pill_pos[1], pw, ph, work)
+            self._pill_pos = (px, py)
+        else:
+            px, py = clamp_window_pos(right - pw - ui.px(12), top + ui.px(76), pw, ph, work)
+        self.root.geometry(f"{pw}x{ph}+{px}+{py}")
+
+    def move_pill_to(self, x: int, y: int, persist: bool = True) -> tuple[int, int]:
+        """접힌 상태의 플로팅 알약 버튼 좌표를 지정 위치로 옮기고 저장한다."""
+        self.pill_frame.update_idletasks()
+        pw = max(self.ui.px(188), self.pill_frame.winfo_reqwidth())
+        ph = max(self.ui.px(44), self.pill_frame.winfo_reqheight())
+        nx, ny = clamp_window_pos(x, y, pw, ph)
+        self._pill_pos = (nx, ny)
+        if self._collapsed:
+            self.root.geometry(f"{pw}x{ph}+{nx}+{ny}")
+        if persist:
+            save_ui_state(self.settings.report_dir, pill_x=nx, pill_y=ny)
+        return nx, ny
 
     def collapse(self) -> None:
         if self._collapsed:
             return
         self._collapsed = True
         self.main_frame.pack_forget()
-        self.pill_btn.config(text=f"{self._pill_badge_text}  «")
         self.pill_frame.pack(fill="both", expand=True)
-        _, top, right, _ = get_work_area()
-        self.root.geometry(f"168x38+{right - 174}+{top + 72}")
+        self._position_pill()
 
     def expand(self) -> None:
         if not self._collapsed:
@@ -513,6 +661,34 @@ class OverlayApp:
         self.pill_frame.pack_forget()
         self.main_frame.pack(fill="both", expand=True)
         self.dock_right()
+
+    def _on_pill_press(self, event: Any) -> None:
+        self._pill_press_root = (int(event.x_root), int(event.y_root))
+        self._pill_win_origin = (int(self.root.winfo_x()), int(self.root.winfo_y()))
+        self._pill_dragged = False
+
+    def _on_pill_drag(self, event: Any) -> None:
+        dx = int(event.x_root) - self._pill_press_root[0]
+        dy = int(event.y_root) - self._pill_press_root[1]
+        thresh = max(4, self.ui.px(5))
+        if not self._pill_dragged and (abs(dx) >= thresh or abs(dy) >= thresh):
+            self._pill_dragged = True
+            self.pill_btn.config(cursor="fleur")
+        if self._pill_dragged:
+            w = max(1, self.root.winfo_width())
+            h = max(1, self.root.winfo_height())
+            nx, ny = clamp_window_pos(self._pill_win_origin[0] + dx, self._pill_win_origin[1] + dy, w, h)
+            self._pill_pos = (nx, ny)
+            self.root.geometry(f"+{nx}+{ny}")
+
+    def _on_pill_release(self, _event: Any) -> None:
+        self.pill_btn.config(cursor="hand2")
+        if self._pill_dragged:
+            if self._pill_pos is not None:
+                save_ui_state(self.settings.report_dir, pill_x=self._pill_pos[0], pill_y=self._pill_pos[1])
+            self._pill_dragged = False
+            return
+        self.expand()
 
     def _cycle_opacity(self) -> None:
         self._opacity_idx = (self._opacity_idx + 1) % len(self._opacities)
@@ -534,7 +710,6 @@ class OverlayApp:
 
     def _on_watch_toggled(self) -> None:
         if self.watch_var.get():
-            # 켜기 직전 클립보드에 있던 오래된 텍스트가 갑자기 검증되지 않도록 기준 시퀀스 초기화
             self.tracker.reset_baseline()
             self.status_lbl.config(
                 text="🟢 복사(📋) 자동 감시 켜짐 — 지금부터 새로 복사하는 답변을 자동 검증합니다.",
@@ -564,7 +739,7 @@ class OverlayApp:
             self.main_frame.update_idletasks()
         else:
             self.refresh_history()
-            self.history_drawer.pack(fill="x", pady=(0, 2), before=self.status_lbl)
+            self.history_drawer.pack(fill="x", pady=(0, self.ui.px(2)), before=self.status_lbl)
             self._history_open = True
             self.main_frame.update_idletasks()
 
@@ -631,33 +806,50 @@ class OverlayApp:
 
         def show_modal() -> None:
             tk = self.tk
+            ui = self.ui
             if self._collapsed:
                 self.expand()
             dlg = tk.Toplevel(self.root)
             dlg.title("🔒 로컬 폴더 접근 승인")
             dlg.attributes("-topmost", True)
             dlg.configure(bg="#ffffff")
-            dlg.resizable(False, False)
+            dlg.resizable(True, True)
             dlg.transient(self.root)
             dlg.grab_set()
 
-            _, top, right, _ = get_work_area()
-            dlg.geometry(f"480x290+{max(40, right - 930)}+{top + 140}")
+            mw, mh = ui.px(520), ui.px(330)
+            left, top, right, bottom = get_work_area()
+            mx, my = clamp_window_pos(
+                right - self._expanded_width - mw - ui.px(24),
+                top + ui.px(140),
+                mw,
+                mh,
+                (left, top, right, bottom),
+            )
+            dlg.geometry(f"{mw}x{mh}+{mx}+{my}")
 
             refs_preview = ", ".join(file_refs[:4]) + (f" 외 {len(file_refs) - 4}개" if len(file_refs) > 4 else "")
-            msg = reason or (f"인용된 파일 확인을 위해 폴더를 선택해 주세요:\n{refs_preview}" if refs_preview else "문서 폴더를 선택해 주세요.")
-            tk.Label(dlg, text=msg, bg="#ffffff", fg="#1e293b", font=("Malgun Gothic", 9, "bold"), justify="left", wraplength=440).pack(
-                fill="x", padx=16, pady=(14, 8)
+            msg = reason or (
+                f"인용된 파일 확인을 위해 폴더를 선택해 주세요:\n{refs_preview}" if refs_preview else "문서 폴더를 선택해 주세요."
             )
+            tk.Label(
+                dlg,
+                text=msg,
+                bg="#ffffff",
+                fg="#1e293b",
+                font=ui.f_sm_b,
+                justify="left",
+                wraplength=mw - ui.px(36),
+            ).pack(fill="x", padx=ui.px(16), pady=(ui.px(14), ui.px(8)))
 
             chosen: list[Path] = []
             if candidate_folder and candidate_folder.is_dir():
                 chosen.append(candidate_folder.resolve())
 
-            lb = tk.Listbox(dlg, height=4, font=("Consolas", 9))
-            lb.pack(fill="x", padx=16)
-            warn = tk.Label(dlg, text="", bg="#ffffff", fg="#dc2626", font=("Malgun Gothic", 8, "bold"))
-            warn.pack(fill="x", padx=16, pady=(4, 0))
+            lb = tk.Listbox(dlg, height=4, font=ui.f_mono)
+            lb.pack(fill="x", padx=ui.px(16))
+            warn = tk.Label(dlg, text="", bg="#ffffff", fg="#dc2626", font=ui.f_xs_b)
+            warn.pack(fill="x", padx=ui.px(16), pady=(ui.px(4), 0))
 
             def sync_lb() -> None:
                 lb.delete(0, tk.END)
@@ -676,7 +868,9 @@ class OverlayApp:
                         chosen.append(rp)
                         sync_lb()
 
-            tk.Button(dlg, text="📂 폴더 선택 / 추가...", command=browse, padx=10, pady=3).pack(anchor="w", padx=16, pady=(6, 8))
+            tk.Button(
+                dlg, text="📂 폴더 선택 / 추가...", font=ui.f_xs, command=browse, padx=ui.px(10), pady=ui.px(4)
+            ).pack(anchor="w", padx=ui.px(16), pady=(ui.px(6), ui.px(8)))
 
             def finish(scope: str) -> None:
                 if scope != "deny" and not chosen:
@@ -688,14 +882,32 @@ class OverlayApp:
                 done.set()
 
             bf = tk.Frame(dlg, bg="#ffffff")
-            bf.pack(fill="x", padx=16, pady=(4, 12))
-            tk.Button(bf, text="✅ 이번 1회만 허용", bg="#2563eb", fg="#fff", bd=0, padx=10, pady=5, command=lambda: finish("once")).pack(
-                side="left", padx=(0, 6)
-            )
-            tk.Button(bf, text="🔓 이번 세션 허용", bg="#dcfce7", fg="#166534", bd=0, padx=10, pady=5, command=lambda: finish("session")).pack(
-                side="left"
-            )
-            tk.Button(bf, text="거부", bd=0, padx=10, pady=5, command=lambda: finish("deny")).pack(side="right")
+            bf.pack(fill="x", padx=ui.px(16), pady=(ui.px(4), ui.px(12)))
+            tk.Button(
+                bf,
+                text="✅ 이번 1회만 허용",
+                bg="#2563eb",
+                fg="#fff",
+                font=ui.f_sm_b,
+                bd=0,
+                padx=ui.px(12),
+                pady=ui.px(6),
+                command=lambda: finish("once"),
+            ).pack(side="left", padx=(0, ui.px(6)))
+            tk.Button(
+                bf,
+                text="🔓 이번 세션 허용",
+                bg="#dcfce7",
+                fg="#166534",
+                font=ui.f_sm_b,
+                bd=0,
+                padx=ui.px(12),
+                pady=ui.px(6),
+                command=lambda: finish("session"),
+            ).pack(side="left")
+            tk.Button(
+                bf, text="거부", font=ui.f_sm, bd=0, padx=ui.px(12), pady=ui.px(6), command=lambda: finish("deny")
+            ).pack(side="right")
 
             sync_lb()
             dlg.protocol("WM_DELETE_WINDOW", lambda: finish("deny"))
@@ -853,8 +1065,9 @@ class OverlayApp:
             child.destroy()
         self.canvas.yview_moveto(0.0)
 
-    def _set_report_path(self, html_path: Path) -> None:
+    def _set_report_path(self, html_path: Path, kind: str) -> None:
         self._last_html_path = html_path
+        self._last_report_kind = kind
         self.open_rep_btn.config(state="normal")
 
     def _set_feedback_prompt(self, prompt_text: str) -> None:
@@ -871,7 +1084,6 @@ class OverlayApp:
         prompt = (custom_text if custom_text is not None else self._latest_feedback_prompt).strip()
         if not prompt:
             return False
-        # 클립보드 감시기가 자기 자신이 복사한 프롬프트를 다시 검증하지 않도록 먼저 해시 등록
         self.tracker.mark_processed(text_digest(prompt))
         try:
             set_clipboard_text(prompt)
@@ -895,45 +1107,56 @@ class OverlayApp:
         if not self._latest_feedback_prompt:
             return
         tk = self.tk
+        ui = self.ui
         dlg = tk.Toplevel(self.root)
         dlg.title("📝 구현 세션 전달용 피드백 프롬프트")
         dlg.attributes("-topmost", True)
         dlg.configure(bg="#ffffff")
-        _, top, right, _ = get_work_area()
-        dlg.geometry(f"640x520+{max(30, right - 1090)}+{top + 90}")
+
+        left, top, right, bottom = get_work_area()
+        mw = min(ui.px(680), max(480, (right - left) - ui.px(60)))
+        mh = min(ui.px(560), max(380, (bottom - top) - ui.px(60)))
+        mx, my = clamp_window_pos(
+            right - self._expanded_width - mw - ui.px(24),
+            top + ui.px(90),
+            mw,
+            mh,
+            (left, top, right, bottom),
+        )
+        dlg.geometry(f"{mw}x{mh}+{mx}+{my}")
 
         tk.Label(
             dlg,
             text="아래 프롬프트를 그대로 복사해 Claude / 구현 세션에 붙여넣으면 환각·불일치 항목을 바로 수정하게 할 수 있습니다.",
             bg="#ffffff",
             fg="#334155",
-            font=("Malgun Gothic", 9),
+            font=ui.f_sm,
             anchor="w",
             justify="left",
-            wraplength=600,
-        ).pack(fill="x", padx=14, pady=(12, 6))
+            wraplength=mw - ui.px(36),
+        ).pack(fill="x", padx=ui.px(14), pady=(ui.px(12), ui.px(6)))
 
-        txt_frame = tk.Frame(dlg, bg="#f8fafc", highlightbackground="#cbd5e1", highlightthickness=1)
-        txt_frame.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+        btn_row = tk.Frame(dlg, bg="#ffffff")
+        btn_row.pack(fill="x", side="bottom", padx=ui.px(14), pady=(0, ui.px(12)))
+
+        txt_frame = tk.Frame(dlg, bg="#f8fafc", highlightbackground="#cbd5e1", highlightthickness=max(1, ui.px(1)))
+        txt_frame.pack(fill="both", expand=True, padx=ui.px(14), pady=(0, ui.px(10)))
         scroll = self.ttk.Scrollbar(txt_frame, orient="vertical")
         editor = tk.Text(
             txt_frame,
-            font=("Consolas", 9),
+            font=ui.f_mono,
             bg="#f8fafc",
             fg="#0f172a",
             wrap="word",
             bd=0,
-            padx=10,
-            pady=10,
+            padx=ui.px(10),
+            pady=ui.px(10),
             yscrollcommand=scroll.set,
         )
         scroll.config(command=editor.yview)
         editor.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         editor.insert("1.0", self._latest_feedback_prompt)
-
-        btn_row = tk.Frame(dlg, bg="#ffffff")
-        btn_row.pack(fill="x", padx=14, pady=(0, 12))
 
         def copy_and_close() -> None:
             edited = editor.get("1.0", "end-1c")
@@ -947,20 +1170,22 @@ class OverlayApp:
             bg="#059669",
             fg="#ffffff",
             bd=0,
-            padx=14,
-            pady=6,
-            font=("Malgun Gothic", 9, "bold"),
+            padx=ui.px(14),
+            pady=ui.px(6),
+            font=ui.f_sm_b,
             cursor="hand2",
             command=copy_and_close,
         ).pack(side="left")
-        tk.Button(btn_row, text="닫기", bd=0, padx=12, pady=6, command=dlg.destroy).pack(side="right")
+        tk.Button(btn_row, text="닫기", font=ui.f_sm, bd=0, padx=ui.px(12), pady=ui.px(6), command=dlg.destroy).pack(
+            side="right"
+        )
 
     def _open_full_report(self) -> None:
         if self._last_html_path and self._last_html_path.exists():
             webbrowser.open(self._last_html_path.as_uri())
 
     def _render_local_report(self, report: LocalCheckReport, html_path: Path) -> None:
-        self._set_report_path(html_path)
+        self._set_report_path(html_path, "local")
         self._set_feedback_prompt(build_local_feedback_prompt(report))
         counts = report.counts()
         summary = "  ".join(f"{LOCAL_ICON[k]} {LOCAL_LABEL[k]} {v}" for k, v in counts.items() if v) or "인용 없음"
@@ -968,7 +1193,7 @@ class OverlayApp:
         ok = counts["matched"]
         self._pill_badge_text = f"✅{ok} ❌{bad}" if (ok or bad) else "🔎 완료"
         if self._collapsed:
-            self.pill_btn.config(text=f"{self._pill_badge_text}  «")
+            self._position_pill()
 
         bg = "#fef2f2" if bad > 0 else "#f0fdf4"
         fg = "#991b1b" if bad > 0 else "#166534"
@@ -997,7 +1222,7 @@ class OverlayApp:
             )
 
     def _render_local_json(self, data: dict, html_path: Path, source_prefix: str = "[MCP 수신]") -> None:
-        self._set_report_path(html_path)
+        self._set_report_path(html_path, "local")
         self._set_feedback_prompt(build_local_feedback_prompt_from_dict(data))
         items = data.get("items", [])
         counts: dict[str, int] = {}
@@ -1035,11 +1260,15 @@ class OverlayApp:
             )
 
     def _render_web_report(self, report: CheckReport, html_path: Path) -> None:
-        self._set_report_path(html_path)
+        self._set_report_path(html_path, "web")
         self._set_feedback_prompt(build_web_feedback_prompt(report))
         counts = report.counts()
         summary = "  ".join(f"{WEB_ICON[k]} {WEB_LABEL[k]} {v}" for k, v in counts.items() if v) or "주장 없음"
         bad = counts["refuted"]
+        ok = counts["supported"]
+        self._pill_badge_text = f"✅{ok} ❌{bad}" if (ok or bad) else "🔎 완료"
+        if self._collapsed:
+            self._position_pill()
         self.status_lbl.config(
             text=f"[웹 검증] {summary}  ({report.elapsed:.1f}초)",
             bg="#fef2f2" if bad else "#f0fdf4",
@@ -1069,7 +1298,7 @@ class OverlayApp:
             )
 
     def _render_web_json(self, data: dict, html_path: Path, source_prefix: str = "[MCP 웹 검증 수신]") -> None:
-        self._set_report_path(html_path)
+        self._set_report_path(html_path, "web")
         self._set_feedback_prompt(build_web_feedback_prompt_from_dict(data))
         results = data.get("results", [])
         self.status_lbl.config(text=f"{source_prefix} 주장 {len(results)}건 검증 완료", bg="#f0fdf4", fg="#166534")
@@ -1078,17 +1307,19 @@ class OverlayApp:
             v = r.get("verdict", {})
             vk = v.get("verdict", "insufficient")
             srcs = r.get("evidence", {}).get("sources", [])
+            rm = v.get("routed_model")
+            c_txt = f"{rm} · {float(v.get('confidence', 0)):.0%}" if rm else f"{float(v.get('confidence', 0)):.0%}"
             self._add_card(
                 idx=i,
                 verdict_key=vk,
                 badge_text=f"{WEB_ICON.get(vk, '?')} {WEB_LABEL.get(vk, vk)}",
-                conf_text=f"{float(v.get('confidence', 0)):.0%}",
+                conf_text=c_txt,
                 claim=r.get("claim", {}).get("claim", ""),
                 file_header=f"🔗 출처 {len(srcs)}건",
                 explanation=v.get("explanation", ""),
                 diff_note=f"정정: {v['correction']}" if v.get("correction") else None,
                 reloc_note=None,
-                excerpt="",
+                excerpt="\n".join(f"[{n}] {s.get('title', '')}: {s.get('quote', '')}" for n, s in enumerate(srcs[:3], 1)),
                 open_uri=srcs[0]["url"] if srcs else "",
                 file_path="",
             )
@@ -1109,46 +1340,60 @@ class OverlayApp:
         file_path: str,
     ) -> None:
         tk = self.tk
+        ui = self.ui
         color = CARD_COLORS.get(verdict_key, "#64748b")
+        card_wrap = max(240, self._expanded_width - ui.px(64))
+        box_wrap = max(220, self._expanded_width - ui.px(82))
 
-        outer = tk.Frame(self.cards_frame, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=1)
-        outer.pack(fill="x", pady=(0, 8))
+        outer = tk.Frame(self.cards_frame, bg="#ffffff", highlightbackground="#e2e8f0", highlightthickness=max(1, ui.px(1)))
+        outer.pack(fill="x", pady=(0, ui.px(8)))
 
-        stripe = tk.Frame(outer, bg=color, width=5)
+        stripe = tk.Frame(outer, bg=color, width=max(4, ui.px(5)))
         stripe.pack(side="left", fill="y")
 
-        inner = tk.Frame(outer, bg="#ffffff", padx=10, pady=8)
+        inner = tk.Frame(outer, bg="#ffffff", padx=ui.px(11), pady=ui.px(9))
         inner.pack(side="left", fill="both", expand=True)
 
         top = tk.Frame(inner, bg="#ffffff")
         top.pack(fill="x")
-        tk.Label(top, text=badge_text, bg=color, fg="#ffffff", font=("Malgun Gothic", 8, "bold"), padx=7, pady=1).pack(side="left")
-        tk.Label(top, text=f"확신도 {conf_text}", bg="#ffffff", fg="#94a3b8", font=("Malgun Gothic", 8)).pack(side="right")
+        tk.Label(
+            top, text=badge_text, bg=color, fg="#ffffff", font=ui.f_xs_b, padx=ui.px(8), pady=ui.px(2)
+        ).pack(side="left")
+        tk.Label(top, text=f"확신도 {conf_text}", bg="#ffffff", fg="#64748b", font=ui.f_xs).pack(side="right")
 
         tk.Label(
             inner,
             text=f"{idx}. {claim}",
             bg="#ffffff",
             fg="#0f172a",
-            font=("Malgun Gothic", 9, "bold"),
+            font=ui.f_md_b,
             anchor="w",
             justify="left",
-            wraplength=365,
-        ).pack(fill="x", pady=(5, 2))
+            wraplength=card_wrap,
+        ).pack(fill="x", pady=(ui.px(6), ui.px(3)))
 
         if file_header:
-            tk.Label(inner, text=file_header, bg="#ffffff", fg="#2563eb", font=("Malgun Gothic", 8), anchor="w", wraplength=365).pack(fill="x")
+            tk.Label(
+                inner,
+                text=file_header,
+                bg="#ffffff",
+                fg="#2563eb",
+                font=ui.f_xs_b,
+                anchor="w",
+                justify="left",
+                wraplength=card_wrap,
+            ).pack(fill="x")
 
         tk.Label(
             inner,
             text=explanation,
             bg="#ffffff",
             fg="#334155",
-            font=("Malgun Gothic", 8),
+            font=ui.f_sm,
             anchor="w",
             justify="left",
-            wraplength=365,
-        ).pack(fill="x", pady=(3, 2))
+            wraplength=card_wrap,
+        ).pack(fill="x", pady=(ui.px(4), ui.px(3)))
 
         if diff_note:
             tk.Label(
@@ -1156,13 +1401,13 @@ class OverlayApp:
                 text=f"⚖️ {diff_note}",
                 bg="#fef2f2",
                 fg="#991b1b",
-                font=("Malgun Gothic", 8, "bold"),
-                padx=7,
-                pady=4,
+                font=ui.f_sm_b,
+                padx=ui.px(8),
+                pady=ui.px(5),
                 anchor="w",
                 justify="left",
-                wraplength=355,
-            ).pack(fill="x", pady=(3, 2))
+                wraplength=box_wrap,
+            ).pack(fill="x", pady=(ui.px(3), ui.px(3)))
 
         if reloc_note:
             tk.Label(
@@ -1170,17 +1415,18 @@ class OverlayApp:
                 text=reloc_note,
                 bg="#fffbeb",
                 fg="#9a3412",
-                font=("Malgun Gothic", 8, "bold"),
-                padx=7,
-                pady=3,
+                font=ui.f_sm_b,
+                padx=ui.px(8),
+                pady=ui.px(4),
                 anchor="w",
-                wraplength=355,
-            ).pack(fill="x", pady=(2, 2))
+                justify="left",
+                wraplength=box_wrap,
+            ).pack(fill="x", pady=(ui.px(2), ui.px(3)))
 
         # 열기 / 원문 토글 버튼 행
         btn_row = tk.Frame(inner, bg="#ffffff")
-        btn_row.pack(fill="x", pady=(4, 0))
-        b_cfg = {"bd": 0, "padx": 7, "pady": 2, "font": ("Malgun Gothic", 8), "cursor": "hand2"}
+        btn_row.pack(fill="x", pady=(ui.px(5), 0))
+        b_cfg = {"bd": 0, "padx": ui.px(8), "pady": ui.px(3), "font": ui.f_xs_b, "cursor": "hand2"}
 
         if open_uri:
             tk.Button(
@@ -1190,7 +1436,7 @@ class OverlayApp:
                 fg="#1d4ed8",
                 command=lambda u=open_uri: _open_uri_or_path(u),
                 **b_cfg,
-            ).pack(side="left", padx=(0, 5))
+            ).pack(side="left", padx=(0, ui.px(5)))
 
         if file_path and Path(file_path).exists():
             tk.Button(
@@ -1200,19 +1446,26 @@ class OverlayApp:
                 fg="#334155",
                 command=lambda p=file_path: _reveal_in_explorer(p),
                 **b_cfg,
-            ).pack(side="left", padx=(0, 5))
+            ).pack(side="left", padx=(0, ui.px(5)))
 
         if excerpt.strip():
-            ex_frame = tk.Frame(inner, bg="#f8fafc", padx=7, pady=5, highlightbackground="#e2e8f0", highlightthickness=1)
+            ex_frame = tk.Frame(
+                inner,
+                bg="#f8fafc",
+                padx=ui.px(8),
+                pady=ui.px(6),
+                highlightbackground="#e2e8f0",
+                highlightthickness=max(1, ui.px(1)),
+            )
             ex_lbl = tk.Label(
                 ex_frame,
-                text=excerpt.strip()[:420],
+                text=excerpt.strip()[:450],
                 bg="#f8fafc",
                 fg="#475569",
-                font=("Consolas", 8),
+                font=ui.f_mono,
                 anchor="w",
                 justify="left",
-                wraplength=350,
+                wraplength=box_wrap,
             )
             ex_lbl.pack(fill="x")
             shown = [False]
@@ -1223,7 +1476,7 @@ class OverlayApp:
                     tbtn.config(text="원문 발췌 ▾")
                     shown[0] = False
                 else:
-                    ex_frame.pack(fill="x", pady=(5, 0))
+                    ex_frame.pack(fill="x", pady=(ui.px(6), 0))
                     tbtn.config(text="원문 닫기 ▴")
                     shown[0] = True
 
@@ -1244,6 +1497,9 @@ class OverlayApp:
                 hb.unlink()
         except OSError:
             pass
+        for attr in ("watch_var", "auto_expand_var", "mode_var"):
+            if hasattr(self, attr):
+                delattr(self, attr)
         self.root.destroy()
 
     def run(self) -> None:
