@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -21,8 +24,7 @@ def build_options() -> list[str]:
     if sys.platform == "darwin":
         return ["--onedir", "--windowed", "--osx-bundle-identifier=io.github.pixaxe0826.hallucheck"]
     if sys.platform == "win32":
-        # GUI로 실행하면 콘솔을 숨기면서 CLI/MCP의 stdin/stdout 파이프는 보존한다.
-        return ["--onefile", "--console", "--hide-console=hide-early"]
+        return ["--onefile", "--windowed"]
     return ["--onefile", "--console"]
 
 
@@ -50,6 +52,51 @@ def check_mcp_stdio(exe_path: Path) -> None:
     if proc.returncode != 0 or not any(r.get("id") == 1 and "serverInfo" in r.get("result", {}) for r in responses):
         raise RuntimeError(f"MCP stdio 초기화 실패: {proc.stderr}")
     print("✅ MCP stdio initialize 응답 확인")
+
+
+def check_gui_startup(exe_path: Path) -> None:
+    from hallucheck.app_runtime import APP_ID
+    if sys.platform == "win32":
+        with exe_path.open("rb") as binary:
+            binary.seek(0x3c)
+            pe_offset = struct.unpack("<I", binary.read(4))[0]
+            binary.seek(pe_offset + 4 + 20 + 68)
+            if struct.unpack("<H", binary.read(2))[0] != 2:
+                raise RuntimeError("Windows 실행파일이 GUI subsystem이 아닙니다.")
+    with tempfile.TemporaryDirectory() as tmp:
+        result = Path(tmp) / "startup.json"
+        command = [str(exe_path), "--startup-test", str(result)]
+        if sys.platform == "win32":
+            # CREATE_NO_WINDOW를 사용하면 console 빌드의 회귀를 숨기므로 지정하지 않는다.
+            subprocess.run(command, check=True, timeout=60)
+        else:
+            import pty
+            master, slave = pty.openpty()
+            try:
+                parent = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave)
+                parent.wait(timeout=60)
+                if parent.returncode:
+                    raise RuntimeError("GUI 백그라운드 시작 부모 프로세스 실패")
+            finally:
+                os.close(master)
+                os.close(slave)
+        deadline = time.monotonic() + 60
+        while not result.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        state = json.loads(result.read_text(encoding="utf-8"))
+        if sys.platform == "win32":
+            assert state["console_window"] == 0, "GUI가 콘솔을 생성했습니다."
+            taskbar = state["taskbar"]
+            assert taskbar["app_window"] and not taskbar["tool_window"]
+            assert taskbar["app_id"] == APP_ID and taskbar["display_name"] == "hallucheck"
+            assert taskbar["relaunch_command"] == subprocess.list2cmdline([str(exe_path.resolve())])
+        else:
+            assert not any(state["stdio_tty"]), "GUI가 터미널에 연결되어 있습니다."
+            assert state["session_id"] != os.getsid(0), "GUI가 기존 터미널 세션에 남았습니다."
+            if sys.platform.startswith("linux"):
+                assert state["terminal_false"]
+                subprocess.run(["desktop-file-validate", state["launcher"]], check=True, timeout=10)
+    print("✅ GUI 콘솔 없음·작업 표시줄/독립 백그라운드 시작 검사 통과")
 
 
 def _existing_metadata_flags(pkgs: list[str]) -> list[str]:
@@ -143,6 +190,7 @@ def main() -> int:
 
     print("🎉 단일 실행파일 검증 완료 (SELF_TEST_OK)!")
     check_mcp_stdio(exe_path)
+    check_gui_startup(exe_path)
     if sys.platform != "win32":
         arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
         os_name = "macos" if sys.platform == "darwin" else "linux"

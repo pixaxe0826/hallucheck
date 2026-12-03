@@ -7,6 +7,9 @@ from pathlib import Path
 
 
 def _entry() -> int:
+    from hallucheck.app_runtime import prepare_runtime
+    if prepare_runtime(sys.argv[1:]):
+        return 0
     # 자동 빌드 무결성 검증(--self-test [결과파일]) 시 runw.exe 오류 팝업 대기를 방지하고 결과를 파일로 기록
     if "--self-test" in sys.argv:
         idx = sys.argv.index("--self-test")

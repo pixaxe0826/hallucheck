@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -71,6 +72,38 @@ def _run_self_test() -> int:
         dlg.close()
         app.close()
     print("SELF_TEST_OK")
+    return 0
+
+
+def _run_startup_test(result_file: Path) -> int:
+    """패키지의 실제 GUI 시작·콘솔·작업 표시줄·터미널 분리를 검증한다."""
+    from .app_runtime import APP_WM_CLASS, install_linux_launcher
+    from .overlay import OverlayApp
+    settings = Settings.from_env()
+    settings.report_dir = result_file.parent / "startup-reports"
+    settings.auto_watch = False
+    app = OverlayApp(settings, mock=True)
+    try:
+        app.root.update()
+        state = {"stdio_tty": [bool(s and s.isatty()) for s in (sys.stdin, sys.stdout, sys.stderr)],
+                 "wm_class": app.root.winfo_class(), "pid": os.getpid()}
+        if sys.platform == "win32":
+            import ctypes
+            from .winapp import taskbar_state
+            state["console_window"] = ctypes.windll.kernel32.GetConsoleWindow()
+            state["taskbar"] = taskbar_state(app.root)
+        else:
+            state["session_id"] = os.getsid(0)
+        if sys.platform.startswith("linux"):
+            launcher = install_linux_launcher(Path(sys.executable), result_file.parent / "desktop-data")
+            state["launcher"] = str(launcher)
+            state["terminal_false"] = "Terminal=false\n" in launcher.read_text(encoding="utf-8")
+            assert state["wm_class"] == APP_WM_CLASS
+        temporary = result_file.with_suffix(".tmp")
+        temporary.write_text(json.dumps(state), encoding="utf-8")
+        temporary.replace(result_file)
+    finally:
+        app.close()
     return 0
 
 
@@ -198,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--history", action="store_true", help="저장된 이전 검증 기록 목록 출력")
     p.add_argument("--settings", action="store_true", help="API 키 · 검증 모델 · 화면 크기 GUI 설정창 열기")
     p.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--startup-test", type=Path, help=argparse.SUPPRESS)
     p.add_argument("--permission-dialog", nargs=2, type=Path, help=argparse.SUPPRESS)
 
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
@@ -206,6 +240,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.permission_dialog:
         from .permissions import run_permission_dialog
         return run_permission_dialog(*args.permission_dialog)
+
+    if args.startup_test:
+        return _run_startup_test(args.startup_test)
 
     if args.self_test:
         return _run_self_test()

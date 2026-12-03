@@ -21,6 +21,7 @@ from typing import Any
 
 from .clipboard_watch import ClipboardTracker, classify_clipboard_text, text_digest
 from .config import Settings, has_any_llm_api_key
+from .app_runtime import APP_WM_CLASS
 from .feedback_prompt import (
     build_local_feedback_prompt,
     build_local_feedback_prompt_from_dict,
@@ -137,9 +138,10 @@ class OverlayApp:
         self.mock = mock
 
         enable_high_dpi()
-        self.root = tk.Tk()
+        self.root = tk.Tk(className=APP_WM_CLASS)
         self.root.title("hallucheck 오버레이")
-        self.root.overrideredirect(True)
+        if not sys.platform.startswith("linux"):
+            self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         ui_state = load_ui_state(self.settings.report_dir)
         self._opacity_pct = ui_state.get("opacity_pct", 96)
@@ -200,6 +202,9 @@ class OverlayApp:
         self.dock_right()
         # X11은 창이 매핑되기 전에 지정한 alpha를 초기화할 수 있다.
         self.root.update_idletasks()
+        if sys.platform == "win32":
+            from .winapp import configure_taskbar
+            configure_taskbar(self.root)
         self.root.attributes("-alpha", self._opacity_pct / 100)
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)

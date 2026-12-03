@@ -18,6 +18,14 @@ Claude·ChatGPT 등 **AI의 답변이 실제 근거와 일치하는지** 검증�
 
 ## macOS · Linux 설치와 실행
 
+패키지의 일반 실행은 **별도 콘솔/터미널 창 없이** 오버레이를 시작합니다.
+Windows는 실행 중인 hallucheck 아이콘을 작업 표시줄에 고정해 다시 실행할 수 있으며,
+macOS는 `hallucheck.app`을 Dock에 유지하면 됩니다. Linux는 최초 GUI 실행 시 사용자 앱 메뉴에
+`hallucheck` 실행 항목(`Terminal=false`)을 등록하므로 앱 메뉴/독에서 실행·고정할 수 있습니다.
+Linux에서는 실행파일을 유지할 폴더에 먼저 압축을 푼 뒤 시작하세요.
+macOS·Linux에서 터미널로 GUI를 실행해도 독립 백그라운드 프로세스로 전환됩니다.
+CLI·단축키 상주 모드와 MCP의 표준 입출력 연결은 유지됩니다.
+
 Windows 외에 **macOS Apple Silicon(arm64) / Intel(x64), Linux x64**를 지원합니다.
 배포 빌드 기준은 macOS 15, Ubuntu 24.04(glibc 2.39)이며 다른 OS 버전은 별도 검증하지 않습니다.
 Ubuntu 22.04에서는 배율 변경 중 이모지 라벨 렌더링 충돌이 확인되어 배포 기준에서 제외합니다.
