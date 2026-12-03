@@ -28,7 +28,7 @@ class HistoryEntry:
     mtime: float
 
     def label_line(self) -> str:
-        kind_tag = "📎로컬" if self.kind == "local" else "🌐웹"
+        kind_tag = "📎통합" if self.kind == "mixed" else ("📎로컬" if self.kind == "local" else "🌐웹")
         return f"[{self.short_time}] {kind_tag} {self.summary_badges} — {self.preview}"
 
 
@@ -102,6 +102,8 @@ def list_history(report_dir: Path, limit: int = 80) -> list[HistoryEntry]:
         full_ts, short_ts = _format_timestamps(str(data.get("created_at", "")), mt)
         if kind == "local":
             badges, cnt = _summarize_local(data)
+            if data.get("source_mode") == "mixed":
+                kind = "mixed"
         else:
             badges, cnt = _summarize_web(data)
         entries.append(

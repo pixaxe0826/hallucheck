@@ -1,5 +1,6 @@
 """Regression checks for Retina scaling, Aqua colours and narrow work areas."""
 import tempfile
+import sys
 import tkinter as tk
 import unittest
 from pathlib import Path
@@ -56,6 +57,7 @@ class MacUIRegressionTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    @unittest.skipUnless(sys.platform == "darwin", "Mac logical-point layout requires native Aqua/Tk")
     def test_overlay_fits_macbook_work_area(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = Settings.from_env(Path(tmp) / ".env")

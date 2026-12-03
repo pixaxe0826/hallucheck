@@ -24,7 +24,7 @@ from .config import Settings
 from .documents import format_document_with_markers, load_document, resolve_locator
 from .citations import parse_locator_text
 from .local_report import local_console_summary, save_local_report
-from .local_verifier import run_local_check
+from .local_verifier import run_local_check, run_mixed_check
 from .overlay import is_overlay_alive, publish_report_event
 from .permissions import PermissionManager, default_permissions_file
 from .pipeline import run_check
@@ -39,8 +39,8 @@ SERVER_INSTRUCTIONS = """hallucheck는 AI 답변의 환각(hallucination) 및 �
 2. 로컬 문서 내용을 바탕으로 사용자에게 답변할 때는 반드시 문장마다 정확한 출처와 위치를 표기하라.
    예: `(근거: 계약서_최종.pdf, 3페이지)`, `(근거: 예산안.hwpx, 표 1)`, `(근거: spec.md, 12~20행)`, `(근거: winutil.py, parse_hotkey 함수)`
 3. 사용자가 "방금 답변 검증해줘", "로컬 파일이랑 맞는지 확인해줘", "근거 확인해줘"라고 요청하면:
-   - 로컬 파일 인용이 포함된 답변은 `verify_local_citations`에 직전 답변 원문을 요약·수정하지 말고 그대로 넘겨라.
-   - 로컬 파일 인용이 없는 일반 지식 답변은 `verify_web_claims`에 직전 답변 원문을 그대로 넘겨라.
+   - 로컬 파일 또는 웹 URL 인용이 포함된 답변은 `verify_citations`에 직전 답변 원문을 요약·수정하지 말고 그대로 넘겨라. 로컬 파일은 승인된 폴더에서, 웹 URL은 해당 페이지·파일을 직접 가져와 병렬 대조한다.
+   - 로컬 파일 인용과 웹 URL이 모두 없는 일반 지식 답변은 `verify_web_claims`에 직전 답변 원문을 그대로 넘겨라.
 4. 폴더 권한 확인·추가는 `grant_folder_access`, 권한 목록 조회나 회수는 `manage_folder_permissions`를 사용하라."""
 
 mcp = MCPServer(
@@ -53,6 +53,21 @@ SESSION_PERMISSIONS = PermissionManager(
     allow_prompt=True,
     state_file=default_permissions_file(Settings.from_env().report_dir),
 )
+
+
+@mcp.tool()
+def verify_citations(answer_text: str, candidate_folder: str = "", deterministic_only: bool = False,
+                     open_report: bool = True) -> str:
+    """로컬 파일·웹 URL 인용을 한 번에 원문 대조. 접근 실패는 웹 확인 불가로 남긴다."""
+    settings = Settings.from_env()
+    report = run_mixed_check(answer_text, settings, SESSION_PERMISSIONS,
+                            candidate_folder=candidate_folder.strip() or None,
+                            use_llm=not deterministic_only, progress=lambda _: None)
+    html_path = save_local_report(report, settings.report_dir)
+    publish_report_event(settings.report_dir, "mixed", html_path)
+    if open_report and not is_overlay_alive(settings.report_dir):
+        webbrowser.open(html_path.as_uri())
+    return f"{local_console_summary(report)}\n\n📄 통합 검증 리포트: {html_path}"
 
 
 @mcp.tool()

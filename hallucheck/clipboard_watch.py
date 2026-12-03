@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from .citations import parse_citations_regex
+from .citations import is_web_reference, parse_citations_regex
 from .desktop import get_clipboard_text, get_clipboard_sequence_number
 
 AUTO_MODES = (
@@ -55,6 +55,11 @@ def classify_clipboard_text(text: str, auto_mode: str = "local_auto") -> Clipboa
     if _SINGLE_PATH_RE.match(cleaned):
         return ClipboardCandidate(cleaned, digest, False, 0, "ignore", "단일 파일 경로 복사")
 
+    all_citations = parse_citations_regex(cleaned, include_uncited=False, include_web=True)
+    web_count = sum(is_web_reference(c.file_ref) for c in all_citations)
+    if web_count and auto_mode in ("mixed_auto", "all_auto"):
+        return ClipboardCandidate(cleaned, digest, any(not is_web_reference(c.file_ref) for c in all_citations),
+                                  len(all_citations), "run_mixed", f"로컬·웹 인용 {len(all_citations)}건 감지됨")
     citations = parse_citations_regex(cleaned, include_uncited=False)
     cite_count = len(citations)
     has_local = cite_count > 0

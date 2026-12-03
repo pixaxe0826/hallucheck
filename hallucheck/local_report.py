@@ -11,6 +11,7 @@ from .feedback_prompt import build_local_feedback_prompt
 from .local_verifier import LOCAL_ICON, LOCAL_LABEL, CitationCheckItem, LocalCheckReport
 
 LOCAL_COLOR = {
+    "source_unavailable": "#805ad5",
     "matched": "#1f9d55",
     "partial": "#d69e2e",
     "wrong_location": "#dd6b20",
@@ -29,7 +30,7 @@ def local_console_summary(report: LocalCheckReport) -> str:
     roots_str = ", ".join(report.allowed_roots) if report.allowed_roots else "(허용된 폴더 없음)"
     lines = [
         "",
-        f"📎 로컬 인용 검증 완료 ({report.elapsed:.2f}초) — {chips}",
+        f"📎 {'로컬·웹 통합' if report.source_mode == 'mixed' else '로컬 인용'} 검증 완료 ({report.elapsed:.2f}초) — {chips}",
         f"🔒 검사 폴더: {roots_str}",
     ]
     for i, it in enumerate(report.items, 1):
@@ -113,7 +114,11 @@ def _item_card(i: int, it: CitationCheckItem) -> str:
     cit = it.citation
     v = it.verdict
     links: list[str] = []
-    if it.file_res and it.file_res.resolved_path:
+    if it.source_url:
+        open_uri = it.loc_res.open_uri if it.loc_res else it.source_url
+        links.append(f'<div class="fileline">🌐 <a href="{escape(open_uri)}" target="_blank" rel="noopener">{escape(cit.file_ref)}</a>'
+                     f'<div class="muted">가져온 URL: {escape(it.source_url)} · 수집: {escape(it.fetched_at or "확인 불가")}</div></div>')
+    elif it.file_res and it.file_res.resolved_path:
         rp = it.file_res.resolved_path
         open_uri = it.loc_res.open_uri if it.loc_res else rp.resolve().as_uri()
         loc_desc = f" · {it.loc_res.resolved_label}" if it.loc_res else ""
@@ -139,13 +144,15 @@ def _item_card(i: int, it: CitationCheckItem) -> str:
 
     diff_html = f'<p class="diff">⚖️ {escape(it.diff_note)}</p>' if it.diff_note else ""
     excerpt_html = _highlight_excerpt(it.excerpt, it.matched_quote)
-    if it.routed_model:
+    if it.verdict == "source_unavailable":
+        method_tag = "웹 원문 확인 불가"
+    elif it.routed_model:
         why = f" ({it.route_reason})" if it.route_reason else ""
         method_tag = escape(f"🧭 {it.routed_model}{why}")
     elif it.method == "llm_verified":
         method_tag = "LLM+결정적 검증"
     else:
-        method_tag = "로컬 결정적 검증"
+        method_tag = "웹 원문 결정적 검증" if it.source_url else "로컬 결정적 검증"
 
     return f"""
 <section class="card {v}" id="c{i}">
@@ -162,6 +169,7 @@ def _item_card(i: int, it: CitationCheckItem) -> str:
 
 
 def render_local_html(report: LocalCheckReport) -> str:
+    title = "로컬·웹 인용 통합 검증 리포트" if report.source_mode == "mixed" else "로컬 파일 인용 검증 리포트"
     c = report.counts()
     chips = "".join(
         f'<span class="badge {k}">{LOCAL_ICON[k]} {LOCAL_LABEL[k]} {n}</span>' for k, n in c.items() if n
@@ -180,7 +188,7 @@ def render_local_html(report: LocalCheckReport) -> str:
     fb_prompt = build_local_feedback_prompt(report)
     return f"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
-<title>Local Citation Check · {escape(report.created_at)}</title>
+<title>{title} · {escape(report.created_at)}</title>
 <style>
 body{{font-family:"Pretendard","Malgun Gothic",system-ui,sans-serif;max-width:940px;margin:32px auto;padding:0 16px;
      color:#1a202c;background:#f7f8fa;line-height:1.65}}
@@ -214,7 +222,7 @@ function copyFeedbackPrompt(btn){{
   else{{el.parentElement.open=true;el.select();document.execCommand('copy');done();}}
 }}
 </script></head><body>
-<h1>📎 로컬 파일 인용 검증 리포트</h1>
+<h1>📎 {title}</h1>
 <div class="meta">{escape(report.created_at)} · {report.elapsed:.2f}초 · {escape(report.mode_desc)}</div>
 <div class="roots">🔒 허용된 폴더: {roots_html}</div>
 <div>{chips}</div>

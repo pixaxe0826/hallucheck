@@ -32,7 +32,7 @@ from .history import HistoryEntry, delete_history_entry, list_history, load_hist
 from .icons import line_icon
 from .ui_widgets import compatible_widgets
 from .local_report import save_local_report
-from .local_verifier import LOCAL_ICON, LOCAL_LABEL, LocalCheckReport, run_local_check
+from .local_verifier import LOCAL_ICON, LOCAL_LABEL, LocalCheckReport, run_local_check, run_mixed_check
 from .models import ICON as WEB_ICON, LABEL as WEB_LABEL, CheckReport
 from .permissions import PermissionManager, PromptDecision, _looks_suspicious_dir, default_permissions_file
 from .pipeline import make_backend, run_check
@@ -57,6 +57,7 @@ CARD_COLORS = {
     "location_not_found": "#c53030",
     "file_not_found": "#9b2c2c",
     "file_uncertain": "#805ad5",
+    "source_unavailable": "#805ad5",
     "uncited": "#94a3b8",
     # 웹 검증 판정 색상
     "supported": "#1f9d55",
@@ -67,6 +68,7 @@ CARD_COLORS = {
 }
 
 MODE_CHOICES = [
+    ("mixed_auto", "인용 자동 (로컬 파일 + 웹 URL 원문)"),
     ("local_auto", "인용 자동 (추천: 로컬 인용 시 즉시)"),
     ("local_det_only", "로컬 결정적 전용 (API 비용 0원)"),
     ("all_auto", "모든 답변 자동 (로컬 + 웹 팩트체크)"),
@@ -393,7 +395,7 @@ class OverlayApp:
         self.open_rep_btn.pack(side="right")
         self.local_btn = tk.Button(
             act_row,
-            text=" 로컬 검증",
+            text=" 통합 검증",
             image=self._button_icons["local"],
             compound="left",
             bg="#2563eb",
@@ -403,12 +405,12 @@ class OverlayApp:
             pady=ui.px(5),
             font=ui.f_sm_b,
             cursor="hand2",
-            command=lambda: self.trigger_manual("local"),
+            command=lambda: self.trigger_manual("mixed"),
         )
         self.local_btn.pack(side="left", padx=(0, ui.px(5)))
         tk.Button(
             act_row,
-            text="🌐 웹 검증",
+            text="🌐 웹 검색",
             bg="#e2e8f0",
             fg="#1e293b",
             bd=0,
@@ -519,7 +521,7 @@ class OverlayApp:
             init_msg = "🟢 복사(📋) 자동 감시 켜짐 — 새로 복사하는 답변을 자동 검증합니다."
             init_bg, init_fg = "#eff6ff", "#1e3a8a"
         else:
-            init_msg = "⏸️ 자동 감시 꺼짐 — 답변 복사 후 [📎 로컬 검증]을 누르세요 (자동 검사는 위 체크박스 켜기)."
+            init_msg = "⏸️ 자동 감시 꺼짐 — 답변 복사 후 [📎 통합 검증]을 누르세요 (자동 검사는 위 체크박스 켜기)."
             init_bg, init_fg = "#f8fafc", "#475569"
         self.status_lbl = tk.Label(
             self.main_frame,
@@ -776,7 +778,7 @@ class OverlayApp:
             )
         else:
             self.status_lbl.config(
-                text="⏸️ 자동 감시 꺼짐 — 답변 복사 후 [📎 로컬 검증] 또는 [🌐 웹 검증]을 누르세요.",
+                text="⏸️ 자동 감시 꺼짐 — 답변 복사 후 [📎 통합 검증] 또는 [🌐 웹 검색]을 누르세요.",
                 bg="#f8fafc",
                 fg="#475569",
             )
@@ -811,7 +813,7 @@ class OverlayApp:
             self.status_lbl.config(text=f"❌ 기록 읽기 실패: {e}", bg="#fef2f2", fg="#991b1b")
             return False
         prefix = f"🕘 기록 열람 ({entry.created_at})"
-        if entry.kind == "local":
+        if entry.kind in ("local", "mixed"):
             self._render_local_json(raw, entry.html_path, source_prefix=prefix)
         else:
             self._render_web_json(raw, entry.html_path, source_prefix=prefix)
@@ -1017,10 +1019,10 @@ class OverlayApp:
                 self._last_copied_text = copied
                 mode = self._current_mode_code()
                 cand = classify_clipboard_text(copied, auto_mode=mode)
-                if cand.recommended_action == "run_local":
+                if cand.recommended_action in ("run_local", "run_mixed"):
                     if self._collapsed and self.auto_expand_var.get():
                         self.expand()
-                    self._start_verification(copied, run_kind="local")
+                    self._start_verification(copied, run_kind="mixed" if mode in ("mixed_auto", "all_auto") else "local")
                 elif cand.recommended_action == "run_web":
                     if self._collapsed and self.auto_expand_var.get():
                         self.expand()
@@ -1057,7 +1059,7 @@ class OverlayApp:
                 self.expand()
             self._refresh_perm_label()
             self.refresh_history()
-            if data.get("kind") == "local":
+            if data.get("kind") in ("local", "mixed"):
                 self._render_local_json(raw, hpath)
             else:
                 self._render_web_json(raw, hpath)
@@ -1092,8 +1094,8 @@ class OverlayApp:
 
         def worker() -> None:
             try:
-                if run_kind == "local":
-                    rep = run_local_check(
+                if run_kind in ("local", "mixed"):
+                    rep = (run_mixed_check if run_kind == "mixed" else run_local_check)(
                         text,
                         self.settings,
                         permissions=self.permissions,
@@ -1102,7 +1104,7 @@ class OverlayApp:
                     )
                     hpath = save_local_report(rep, self.settings.report_dir)
                     self._last_event_ts = time.time() + 1.0
-                    publish_report_event(self.settings.report_dir, "local", hpath)
+                    publish_report_event(self.settings.report_dir, rep.source_mode, hpath)
                     self._ui_queue.put(("local_done", (rep, hpath)))
                 else:
                     backend = make_backend(self.settings, mock=self.mock)
@@ -1247,7 +1249,7 @@ class OverlayApp:
             webbrowser.open(self._last_html_path.as_uri())
 
     def _render_local_report(self, report: LocalCheckReport, html_path: Path) -> None:
-        self._set_report_path(html_path, "local")
+        self._set_report_path(html_path, report.source_mode)
         self._set_feedback_prompt(build_local_feedback_prompt(report))
         counts = report.counts()
         summary = "  ".join(f"{LOCAL_ICON[k]} {LOCAL_LABEL[k]} {v}" for k, v in counts.items() if v) or "인용 없음"
@@ -1257,8 +1259,9 @@ class OverlayApp:
         if self._collapsed:
             self._position_pill()
 
-        bg = "#fef2f2" if bad > 0 else "#f0fdf4"
-        fg = "#991b1b" if bad > 0 else "#166534"
+        uncertain = counts["source_unavailable"] + counts["file_uncertain"]
+        bg = "#fef2f2" if bad > 0 else ("#fffbeb" if uncertain else "#f0fdf4")
+        fg = "#991b1b" if bad > 0 else ("#92400e" if uncertain else "#166534")
         self.status_lbl.config(text=f"{summary}  ({report.elapsed:.2f}초)", bg=bg, fg=fg)
 
         self._clear_cards()
@@ -1266,7 +1269,7 @@ class OverlayApp:
             cit = it.citation
             loc_str = f" · {it.loc_res.resolved_label}" if it.loc_res else (f" ({cit.locator.raw})" if cit.locator.raw else "")
             f_path = str(it.file_res.resolved_path) if (it.file_res and it.file_res.resolved_path) else ""
-            open_uri = it.actual_open_uri or (it.loc_res.open_uri if it.loc_res else "")
+            open_uri = it.actual_open_uri or (it.loc_res.open_uri if it.loc_res else "") or it.source_url or ""
             m_tag = f"{it.routed_model} · {it.confidence:.0%}" if it.routed_model else f"{it.confidence:.0%}"
             self._add_card(
                 idx=i,
@@ -1274,7 +1277,7 @@ class OverlayApp:
                 badge_text=f"{LOCAL_ICON[it.verdict]} {LOCAL_LABEL[it.verdict]}",
                 conf_text=m_tag,
                 claim=cit.claim,
-                file_header=f"📄 {cit.file_ref}{loc_str}" if cit.file_ref else "⬜ 근거 미표기",
+                file_header=f"{'🌐' if it.source_url else '📄'} {cit.file_ref}{loc_str}" if cit.file_ref else "⬜ 근거 미표기",
                 explanation=it.explanation,
                 diff_note=it.diff_note,
                 reloc_note=f"📍 실제 위치: {it.actual_location}" if it.actual_location else None,
@@ -1284,7 +1287,7 @@ class OverlayApp:
             )
 
     def _render_local_json(self, data: dict, html_path: Path, source_prefix: str = "[MCP 수신]") -> None:
-        self._set_report_path(html_path, "local")
+        self._set_report_path(html_path, data.get("source_mode", "local"))
         self._set_feedback_prompt(build_local_feedback_prompt_from_dict(data))
         items = data.get("items", [])
         counts: dict[str, int] = {}
@@ -1295,8 +1298,8 @@ class OverlayApp:
         bad = counts.get("conflict", 0) + counts.get("location_not_found", 0) + counts.get("file_not_found", 0)
         self.status_lbl.config(
             text=f"{source_prefix} {summary}",
-            bg="#fef2f2" if bad else "#f0fdf4",
-            fg="#991b1b" if bad else "#166534",
+            bg="#fef2f2" if bad else ("#fffbeb" if counts.get("source_unavailable", 0) or counts.get("file_uncertain", 0) else "#f0fdf4"),
+            fg="#991b1b" if bad else "#475569",
         )
         self._clear_cards()
         for i, it in enumerate(items, 1):
@@ -1312,12 +1315,12 @@ class OverlayApp:
                 badge_text=f"{LOCAL_ICON.get(v, '?')} {LOCAL_LABEL.get(v, v)}",
                 conf_text=c_txt,
                 claim=cit.get("claim", ""),
-                file_header=f"📄 {cit.get('file_ref', '')} · {l_res.get('resolved_label', '')}".strip(" ·"),
+                file_header=f"{'🌐' if it.get('source_url') else '📄'} {cit.get('file_ref', '')} · {l_res.get('resolved_label', '')}".strip(" ·"),
                 explanation=it.get("explanation", ""),
                 diff_note=it.get("diff_note"),
                 reloc_note=f"📍 실제 위치: {it['actual_location']}" if it.get("actual_location") else None,
                 excerpt=it.get("excerpt", ""),
-                open_uri=it.get("actual_open_uri") or l_res.get("open_uri", ""),
+                open_uri=it.get("actual_open_uri") or l_res.get("open_uri") or it.get("source_url", ""),
                 file_path=f_res.get("resolved_path", ""),
             )
 

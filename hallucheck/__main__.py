@@ -30,7 +30,7 @@ from pathlib import Path
 from .config import Settings, is_frozen
 from .history import list_history
 from .local_report import local_console_summary, save_local_report
-from .local_verifier import run_local_check
+from .local_verifier import run_local_check, run_mixed_check
 from .permissions import PermissionManager, default_permissions_file
 from .pipeline import make_backend, run_check
 from .report import console_summary, save_report
@@ -133,8 +133,9 @@ def local_check_and_report(
     use_llm: bool,
     open_browser: bool,
     copy_prompt: bool = False,
+    combined: bool = False,
 ) -> Path:
-    report = run_local_check(text, settings, permissions=permissions, use_llm=use_llm)
+    report = (run_mixed_check if combined else run_local_check)(text, settings, permissions=permissions, use_llm=use_llm)
     print(local_console_summary(report))
     path = save_local_report(report, settings.report_dir)
     print(f"\n📄 로컬 검증 리포트: {path}")
@@ -221,8 +222,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--clipboard", "-c", action="store_true", help="클립보드 내용을 검증")
     p.add_argument("--file", "-f", type=Path, help="파일 내용을 검증")
     p.add_argument("--local", "-l", action="store_true", help="로컬 문서(PDF·MD·코드·HWPX·DOCX) 인용 검증 모드")
+    p.add_argument("--combined", action="store_true", help="로컬 파일과 직접 가져온 웹 페이지·파일의 인용을 통합 검증")
     p.add_argument("--folder", "-d", type=Path, action="append", default=[], help="이번 실행(1회)에 허용할 로컬 폴더 (생략 시 폴더 선택 팝업)")
-    p.add_argument("--deterministic", action="store_true", help="로컬 모드에서 API 호출 없이 결정적 검사만 수행")
+    p.add_argument("--deterministic", action="store_true", help="로컬·통합 모드에서 API 호출 없이 결정적 검사만 수행")
     p.add_argument("--no-prompt", action="store_true", help="폴더 권한 GUI 창을 띄우지 않음")
     p.add_argument("--overlay", "-o", action="store_true", help="우측 도킹 오버레이 사이드바 실행 (복사 감지 자동 검증)")
     p.add_argument("--hotkey", action="store_true", help="상주 모드 (단축키로 클립보드 검증)")
@@ -239,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     args = p.parse_args(raw_argv)
+    if args.local and args.combined:
+        p.error("--local과 --combined 중 하나를 선택하세요.")
 
     if args.permission_dialog:
         from .permissions import run_permission_dialog
@@ -313,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        if args.local:
+        if args.local or args.combined:
             perms = PermissionManager(
                 allow_prompt=not args.no_prompt,
                 state_file=default_permissions_file(settings.report_dir),
@@ -327,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
                 use_llm=not (args.mock or args.deterministic),
                 open_browser=open_browser,
                 copy_prompt=args.copy_prompt,
+                combined=args.combined,
             )
         else:
             check_and_report(text, settings, args.mock, open_browser, copy_prompt=args.copy_prompt)

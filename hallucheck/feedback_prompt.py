@@ -21,6 +21,7 @@ ISSUE_PRIORITY = (
     "location_not_found",
     "unsupported_in_doc",
     "file_uncertain",
+    "source_unavailable",
     "wrong_location",
     "partial",
 )
@@ -40,8 +41,11 @@ def build_local_feedback_prompt_from_dict(data: dict) -> str:
     """직렬화된 로컬 리포트 dict에서도 동일하게 피드백 프롬프트를 생성한다."""
     items = data.get("items") or []
     roots = data.get("allowed_roots") or []
+    mixed = data.get("source_mode") == "mixed"
 
     if not items:
+        if mixed:
+            return f"{FEEDBACK_PROMPT_MARKER}\n직전 답변에서 로컬 파일·웹 URL 인용을 찾지 못했습니다. 주장마다 실제 파일 경로나 웹 URL과 정확한 위치를 제시해 주세요."
         return (
             f"{FEEDBACK_PROMPT_MARKER}\n"
             "직전 답변에서 로컬 파일 인용 표기(예: `(근거: 파일경로, 줄/페이지/섹션)`)가 감지되지 않았습니다.\n"
@@ -60,7 +64,7 @@ def build_local_feedback_prompt_from_dict(data: dict) -> str:
     if not issues and not uncited:
         lines = [
             FEEDBACK_PROMPT_MARKER,
-            f"직전 답변의 로컬 파일 인용 {len(matched)}건을 실제 파일 원문과 대조한 결과 **모두 일치(✅)** 하는 것으로 확인되었습니다.",
+            f"직전 답변의 {'로컬·웹' if mixed else '로컬 파일'} 인용 {len(matched)}건을 실제 원문과 대조한 결과 **모두 일치(✅)** 하는 것으로 확인되었습니다.",
             "",
             "### ✅ 검증 통과된 근거 목록",
         ]
@@ -75,7 +79,7 @@ def build_local_feedback_prompt_from_dict(data: dict) -> str:
     roots_note = f" (검사 기준 폴더: `{', '.join(str(r) for r in roots)}`)" if roots else ""
     out: list[str] = [
         FEEDBACK_PROMPT_MARKER,
-        f"직전 답변을 로컬 실제 파일들과 대조 검증한 결과{roots_note}, 아래 항목에서 **환각·수치/논리 불일치·경로/위치 오류**가 확인되었습니다.",
+        f"직전 답변을 {'로컬 파일·웹 원문' if mixed else '로컬 실제 파일들'}과 대조 검증한 결과{roots_note}, 아래 항목에 **불일치 또는 재확인이 필요한 부분**이 있습니다. 접근 실패·근거 부족만으로 주장이 거짓이라고 판단하지 마세요.",
         "아래 검증 지적 사항과 실제 파일 원문을 확인하여 잘못된 전제를 바로잡고 답변(또는 설계·코드)을 수정해 주세요.",
     ]
 

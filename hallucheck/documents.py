@@ -85,6 +85,9 @@ class ParsedDocument:
     total_pages: int | None = None
     has_reliable_pages: bool = False
     unverifiable_reason: str | None = None
+    source_url: str | None = None
+    url_anchors: dict[str, str] = field(default_factory=dict)
+    is_web_page: bool = False
 
     @property
     def full_text(self) -> str:
@@ -143,6 +146,20 @@ def classify_doc_type(path: Path) -> str:
     if ext in CODE_EXTS:
         return "code"
     return "unsupported"
+
+
+def document_open_uri(doc: ParsedDocument, page: int | None = None, line: int | None = None) -> str:
+    if doc.source_url:
+        from urllib.parse import urldefrag
+        base = urldefrag(doc.source_url)[0]
+        if doc.is_web_page:
+            return doc.source_url
+        if page is not None and doc.doc_type == "pdf":
+            return f"{base}#page={page}"
+        if line is not None and doc.doc_type in ("code", "markdown"):
+            return f"{base}#L{line}"
+        return doc.source_url
+    return make_open_uri(doc.path, doc.doc_type, page=page, line=line)
 
 
 def make_open_uri(path: Path, doc_type: str, page: int | None = None, line: int | None = None) -> str:
@@ -807,7 +824,28 @@ def _match_section(sections: list[SectionSpan], query: str) -> SectionSpan | Non
 
 
 def resolve_locator(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
-    base_uri = make_open_uri(doc.path, doc.doc_type)
+    base_uri = document_open_uri(doc)
+    if doc.is_web_page and spec.kind in ("line", "page"):
+        return LocatorResult(status="unverifiable", primary_text=doc.full_text, window_text=doc.full_text,
+                             resolved_label="웹 본문 전체 (페이지·줄 위치 미확인)", open_uri=base_uri,
+                             note="HTML 본문에는 파일의 페이지·줄 위치를 적용할 수 없어 전체 본문에서 대조했습니다.")
+    if doc.source_url and spec.kind == "section" and spec.raw.startswith("#"):
+        from urllib.parse import unquote, urldefrag
+        anchor = unquote(spec.raw[1:])
+        title = doc.url_anchors.get(anchor)
+        if not title:
+            for section in doc.sections:
+                slug = re.sub(r"[^\w\s-]", "", section.title.lower()).strip().replace(" ", "-")
+                if slug == anchor.lower():
+                    title = section.title
+                    break
+        if title:
+            spec = LocatorSpec(kind="section", raw=spec.raw, label=title)
+        else:
+            return LocatorResult(status="unverifiable", primary_text=doc.full_text, window_text=doc.full_text,
+                                 resolved_label="웹 원문 전체 (URL 앵커 미해석)",
+                                 open_uri=urldefrag(doc.source_url)[0] + spec.raw,
+                                 note="URL의 부분 앵커를 해석하지 못해 전체 원문에서 내용을 대조했습니다. 지정 위치 일치는 확인하지 못했습니다.")
     if doc.unverifiable_reason:
         return LocatorResult(
             status="unverifiable",
@@ -871,7 +909,7 @@ def resolve_locator(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
                 primary_text=primary if end <= total else "",
                 window_text=window if end <= total else "",
                 resolved_label=lbl,
-                open_uri=make_open_uri(doc.path, doc.doc_type, line=start),
+                open_uri=document_open_uri(doc, line=start),
                 note=note if end <= total else f"총 {total}행 파일인데 {start}~{end}행을 가리킵니다.",
             )
         full = doc.full_text
@@ -897,7 +935,7 @@ def resolve_locator(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
                     primary_text=primary,
                     window_text=primary,
                     resolved_label=f"'{matched.title}' ({s}~{e}행)",
-                    open_uri=make_open_uri(doc.path, doc.doc_type, line=s),
+                    open_uri=document_open_uri(doc, line=s),
                 )
             s, e = matched.start_idx, min(len(doc.chunks) - 1, matched.end_idx)
             primary = "\n\n".join(c.text for c in doc.chunks[s : e + 1])
@@ -907,7 +945,7 @@ def resolve_locator(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
                 primary_text=primary,
                 window_text=primary,
                 resolved_label=f"섹션 '{matched.title}'",
-                open_uri=make_open_uri(doc.path, doc.doc_type, page=page_hint),
+                open_uri=document_open_uri(doc, page=page_hint),
             )
         # 섹션 목록이 없는 평문 PDF 등에서는 본문 중 제목 문자열 직접 탐색
         for i, ch in enumerate(doc.chunks):
@@ -919,7 +957,7 @@ def resolve_locator(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
                     primary_text=ch.text,
                     window_text=window,
                     resolved_label=f"'{query}' 언급 구간 ({describe_chunk_loc(ch)})",
-                    open_uri=make_open_uri(doc.path, doc.doc_type, page=ch.page, line=ch.line_start),
+                    open_uri=document_open_uri(doc, page=ch.page, line=ch.line_start),
                 )
         avail = ", ".join(f"'{s.title}'" for s in doc.sections[:8])
         hint = f" (문서 내 항목: {avail})" if avail else ""
@@ -959,7 +997,7 @@ def resolve_locator(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
             primary_text=primary,
             window_text=window,
             resolved_label=lbl,
-            open_uri=make_open_uri(doc.path, doc.doc_type, page=doc.chunks[c_start].page),
+            open_uri=document_open_uri(doc, page=doc.chunks[c_start].page),
         )
 
     full = doc.full_text
@@ -968,7 +1006,7 @@ def resolve_locator(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
 
 def _resolve_pdf_page(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
     total = doc.total_pages or len(doc.chunks)
-    base_uri = make_open_uri(doc.path, "pdf")
+    base_uri = document_open_uri(doc)
     matched_indices: list[int] = []  # 0-based page indices
 
     # 인쇄 쪽 번호 라벨(예: 'xii', '12') 매칭 확인
@@ -1030,7 +1068,7 @@ def _resolve_pdf_page(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
             primary_text="",
             window_text="\n\n".join(window_parts),
             resolved_label=lbl_desc,
-            open_uri=make_open_uri(doc.path, "pdf", page=first_phys),
+            open_uri=document_open_uri(doc, page=first_phys),
             note="해당 PDF 페이지에 추출 가능한 텍스트가 없습니다(스캔 이미지 페이지 가능성).",
         )
 
@@ -1039,12 +1077,12 @@ def _resolve_pdf_page(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
         primary_text=primary_joined,
         window_text="\n\n".join(window_parts),
         resolved_label=lbl_desc,
-        open_uri=make_open_uri(doc.path, "pdf", page=first_phys),
+        open_uri=document_open_uri(doc, page=first_phys),
     )
 
 
 def _resolve_office_page(doc: ParsedDocument, spec: LocatorSpec) -> LocatorResult:
-    base_uri = make_open_uri(doc.path, doc.doc_type)
+    base_uri = document_open_uri(doc)
     start = spec.start or 1
     end = spec.end or start
 

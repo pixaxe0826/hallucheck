@@ -93,6 +93,28 @@ FACTUAL_HINT_RE = re.compile(
     r"(?:\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|십만|만|천)?\s*(?:년|월|일|원|달러|%|퍼센트|명|개|건|배|회|시간|분|초|미터|킬로미터|m|km|kg|GB|MB|페이지|쪽)|제\s*\d+\s*조)"
 )
 
+WEB_URL_RE = re.compile(r"https?://[^\s<>\"`]+", re.I)
+WEB_LINK_RE = re.compile(r"\[[^\]\n]+\]\((https?://[^\s<>]+?)\)", re.I)
+
+
+def is_web_reference(ref: str) -> bool:
+    return ref.lower().startswith(("https://", "http://"))
+
+
+def _web_matches(text: str):
+    used = []
+    for m in WEB_LINK_RE.finditer(text):
+        used.append(m.span())
+        yield m.start(), m.end(), m.group(1), m.group(0)
+    for m in WEB_URL_RE.finditer(text):
+        if any(a <= m.start() < b for a, b in used):
+            continue
+        url = m.group(0).rstrip(".,;:!?。。，；'’")
+        while url and ((url.endswith(")") and url.count(")") > url.count("(")) or url.endswith(("]", "}"))):
+            url = url[:-1]
+        if url:
+            yield m.start(), m.start() + len(url), url, url
+
 
 @dataclass
 class ParsedCitation:
@@ -262,7 +284,7 @@ def _parse_bracket_items(body: str, has_label: bool = False) -> list[tuple[str, 
     return items
 
 
-def parse_citations_regex(text: str, include_uncited: bool = True) -> list[ParsedCitation]:
+def parse_citations_regex(text: str, include_uncited: bool = True, include_web: bool = False) -> list[ParsedCitation]:
     """정규식으로 답변 속 모든 로컬 파일 인용과 문장을 연결한다."""
     text = unicodedata.normalize("NFC", text)
     blocks = _split_blocks(text)
@@ -276,9 +298,16 @@ def parse_citations_regex(text: str, include_uncited: bool = True) -> list[Parse
 
         # 원소: (start, end, match_kind, list[(file_ref, locator)], raw_matched)
         raw_matches: list[tuple[int, int, str, list[tuple[str, LocatorSpec]], str]] = []
+        web_matches = list(_web_matches(b_text))
 
         def overlaps(s: int, e: int) -> bool:
-            return any(not (e <= us or s >= ue) for us, ue, *_ in raw_matches)
+            return any(not (e <= us or s >= ue) for us, ue, *_ in raw_matches + web_matches)
+
+        if include_web:
+            for s, e, url, raw in web_matches:
+                frag = urlparse(url).fragment
+                loc = parse_locator_text("#" + frag) if frag else LocatorSpec()
+                raw_matches.append((s, e, "trail", [(url, loc)], raw))
 
         # 패턴 A: Markdown 링크 [이름](file:///...#page=3)
         for m in MD_LINK_RE.finditer(b_text):
@@ -341,7 +370,10 @@ def parse_citations_regex(text: str, include_uncited: bool = True) -> list[Parse
 
         # 패턴 F: 구체 파일명 단독 언급 (`계약서.hwpx`에 따르면 ..., in NMINUS1-P8-DESIGN-BOUNDARY.ko.md)
         if not raw_matches:
-            m_bare = STANDALONE_FILE_RE.search(b_text)
+            local_text = list(b_text)
+            for a, b, *_ in web_matches:
+                local_text[a:b] = " " * (b - a)
+            m_bare = STANDALONE_FILE_RE.search("".join(local_text))
             if m_bare:
                 f_ref = (m_bare.group("qfile") or m_bare.group("bfile") or "").strip()
                 after = b_text[m_bare.end() : m_bare.end() + 40]
