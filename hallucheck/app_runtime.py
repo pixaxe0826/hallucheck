@@ -77,7 +77,8 @@ def desktop_entry(executable: Path) -> str:
     argument = argument.replace("\\", "\\\\")
     return (
         "[Desktop Entry]\nType=Application\nName=hallucheck\n"
-        f'Exec="{argument}" --overlay\nTerminal=false\n'
+        # GLib는 첫 실행파일을 %% 확장 전에 조회하므로 env를 통해 실제 경로를 전달한다.
+        f'Exec=/usr/bin/env "{argument}" --overlay\nTerminal=false\n'
         f"Icon=accessories-text-editor\nStartupWMClass={APP_WM_CLASS}\n"
         "Categories=Utility;\nStartupNotify=false\n"
     )
