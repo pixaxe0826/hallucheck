@@ -90,7 +90,8 @@ def windows_permission_dialog(
 ) -> PromptDecision:
     """항상 위(topmost)로 뜨는 Windows 폴더 권한 승인/선택 창."""
     import tkinter as tk
-    from tkinter import filedialog, messagebox
+    from tkinter import filedialog, messagebox, ttk
+    from .ui_widgets import compatible_widgets
 
     try:
         import winsound
@@ -115,6 +116,8 @@ def windows_permission_dialog(
     enable_high_dpi()
     root = tk.Tk()
     ui = UIScale.from_root(root)
+    ui.apply_global_styles(root, ttk)
+    tk = compatible_widgets(tk, root)
     root.title("🔒 hallucheck — 로컬 폴더 접근 권한 요청")
     root.attributes("-topmost", True)
     root.resizable(True, True)

@@ -96,6 +96,9 @@ def check_gui_startup(exe_path: Path) -> None:
             if sys.platform.startswith("linux"):
                 assert state["terminal_false"]
                 subprocess.run(["desktop-file-validate", state["launcher"]], check=True, timeout=10)
+            if sys.platform == "darwin":
+                shutil.copytree(Path(tmp) / "ui-check", ROOT / "dist" / "ui-check", dirs_exist_ok=True)
+                print("✅ macOS 작업 영역·컨트롤 잘림 검사 및 실제 앱 화면 캡처 통과")
     print("✅ GUI 콘솔 없음·작업 표시줄/독립 백그라운드 시작 검사 통과")
 
 

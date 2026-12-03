@@ -58,6 +58,12 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a python build_exe.py
       - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: ui-check-${{ matrix.target }}
+          path: dist/ui-check
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
         with:
           name: hallucheck-${{ matrix.target }}
           path: ${{ matrix.artifact }}

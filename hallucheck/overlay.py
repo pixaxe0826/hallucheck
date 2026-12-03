@@ -30,6 +30,7 @@ from .feedback_prompt import (
 )
 from .history import HistoryEntry, delete_history_entry, list_history, load_history_payload
 from .icons import line_icon
+from .ui_widgets import compatible_widgets
 from .local_report import save_local_report
 from .local_verifier import LOCAL_ICON, LOCAL_LABEL, LocalCheckReport, run_local_check
 from .models import ICON as WEB_ICON, LABEL as WEB_LABEL, CheckReport
@@ -153,6 +154,7 @@ class OverlayApp:
         # 해상도 및 DPI 기반 스케일 산출
         self.ui = UIScale.from_root(self.root, ui_zoom=self.settings.ui_scale)
         self.ui.apply_global_styles(self.root, ttk)
+        self.tk = compatible_widgets(tk, self.root)
 
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._busy = threading.Lock()
@@ -277,8 +279,15 @@ class OverlayApp:
         # 상단 헤더 바 (드래그 이동 + 설정 + 우측 도킹 + 투명도 + 접기 + 닫기)
         header = tk.Frame(self.main_frame, bg="#0f172a", padx=ui.px(10), pady=ui.px(8))
         header.pack(fill="x")
+        title_row = header
+        tools_row = header
+        if sys.platform == "darwin":
+            title_row = tk.Frame(header, bg="#0f172a")
+            title_row.pack(fill="x")
+            tools_row = tk.Frame(header, bg="#0f172a")
+            tools_row.pack(fill="x", pady=(ui.px(7), 0))
         title_lbl = tk.Label(
-            header,
+            title_row,
             text="🔎 hallucheck",
             bg="#0f172a",
             fg="#f8fafc",
@@ -300,9 +309,9 @@ class OverlayApp:
             "font": ui.f_xs,
             "cursor": "hand2",
         }
-        tk.Button(header, text="✕", command=self.close, **btn_style).pack(side="right", padx=(ui.px(4), 0))
-        tk.Button(header, text="» 접기", command=self.collapse, **btn_style).pack(side="right", padx=(ui.px(4), 0))
-        self.opacity_btn = tk.Menubutton(header, text=f"{self._opacity_pct}% ▾", **btn_style)
+        tk.Button(title_row, text="✕", command=self.close, **btn_style).pack(side="right", padx=(ui.px(4), 0))
+        tk.Button(title_row, text="» 접기", command=self.collapse, **btn_style).pack(side="right", padx=(ui.px(4), 0))
+        self.opacity_btn = tk.Menubutton(tools_row, text=f"{self._opacity_pct}% ▾", **btn_style)
         self.opacity_menu = tk.Menu(self.opacity_btn, tearoff=False, font=ui.f_sm)
         for percent in OPACITY_CHOICES:
             label = f"{percent}%"
@@ -316,9 +325,9 @@ class OverlayApp:
             )
         self.opacity_btn.config(menu=self.opacity_menu)
         self.opacity_btn.pack(side="right", padx=(ui.px(4), 0))
-        tk.Button(header, text="⇥ 고정", command=self.dock_right, **btn_style).pack(side="right", padx=(ui.px(4), 0))
+        tk.Button(tools_row, text="⇥ 고정", command=self.dock_right, **btn_style).pack(side="right", padx=(ui.px(4), 0))
         self.settings_btn = tk.Button(
-            header,
+            tools_row,
             text=" 설정",
             image=self._button_icons["settings"],
             compound="left",
@@ -331,7 +340,7 @@ class OverlayApp:
             cursor="hand2",
             command=self.open_settings,
         )
-        self.settings_btn.pack(side="right")
+        self.settings_btn.pack(side="left" if sys.platform == "darwin" else "right")
 
         # 복사 감시 및 검증 실행 바
         ctrl = tk.Frame(self.main_frame, bg="#ffffff", padx=ui.px(10), pady=ui.px(8))
@@ -546,7 +555,7 @@ class OverlayApp:
         self.view_prompt_btn.pack(side="right")
         self.copy_prompt_btn = tk.Button(
             prompt_bar,
-            text="📋 구현 세션용 피드백 프롬프트 복사",
+            text=self._feedback_button_text(),
             bg="#059669" if has_prompt else "#94a3b8",
             fg="#ffffff",
             disabledforeground="#f1f5f9",
@@ -647,8 +656,8 @@ class OverlayApp:
     def dock_right(self) -> None:
         ui = self.ui
         left, top, right, bottom = get_work_area()
-        self._expanded_width = ui.sidebar_width(max(800, right - left))
-        work_h = max(480, bottom - top - ui.px(16))
+        self._expanded_width = ui.sidebar_width(right - left)
+        work_h = max(1, bottom - top - ui.px(16))
         w = self._expanded_width
         x = right - w - ui.px(6)
         y = top + ui.px(8)
@@ -1124,7 +1133,7 @@ class OverlayApp:
         self.copy_prompt_btn.config(
             state="normal",
             bg="#059669",
-            text="📋 구현 세션용 피드백 프롬프트 복사",
+            text=self._feedback_button_text(),
         )
         self.view_prompt_btn.config(state="normal")
 
@@ -1142,14 +1151,18 @@ class OverlayApp:
             self.root.update_idletasks()
         self.tracker.reset_baseline()
 
-        self.copy_prompt_btn.config(text="✅ 복사됨! 구현 세션에 붙여넣기(Ctrl+V)", bg="#15803d")
+        self.copy_prompt_btn.config(text="✓ 복사됨 · ⌘V로 붙여넣기" if sys.platform == "darwin" else "✅ 복사됨! 구현 세션에 붙여넣기(Ctrl+V)", bg="#15803d")
         self.root.after(
             2400,
-            lambda: self.copy_prompt_btn.config(text="📋 구현 세션용 피드백 프롬프트 복사", bg="#059669")
+            lambda: self.copy_prompt_btn.config(text=self._feedback_button_text(), bg="#059669")
             if self._latest_feedback_prompt
             else None,
         )
         return True
+
+    @staticmethod
+    def _feedback_button_text() -> str:
+        return "피드백 프롬프트 복사" if sys.platform == "darwin" else "📋 구현 세션용 피드백 프롬프트 복사"
 
     def open_prompt_modal(self) -> None:
         """생성된 피드백 프롬프트를 눈으로 확인하거나 다듬은 뒤 복사할 수 있는 모달 창."""

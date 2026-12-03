@@ -94,6 +94,9 @@ def _run_startup_test(result_file: Path) -> int:
             state["taskbar"] = taskbar_state(app.root)
         else:
             state["session_id"] = os.getsid(0)
+        if sys.platform == "darwin":
+            from .macos_ui_check import check_and_capture
+            state["macos_ui"] = check_and_capture(app, result_file.parent / "ui-check")
         if sys.platform.startswith("linux"):
             launcher = install_linux_launcher(Path(sys.executable), result_file.parent / "desktop-data")
             state["launcher"] = str(launcher)

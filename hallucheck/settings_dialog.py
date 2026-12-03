@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable
+from .ui_widgets import compatible_widgets
 
 from .config import (
     DEFAULT_ENV_PATH,
@@ -88,6 +90,7 @@ class SettingsDialog:
 
         self.ui = UIScale.from_root(self.win, ui_zoom=cur.ui_scale)
         self.ui.apply_global_styles(self.win, ttk)
+        self.tk = compatible_widgets(tk, self.win)
 
         self.win.title("⚙️ hallucheck — API 키 · 검증 모델 · 화면 크기 설정")
         self.win.attributes("-topmost", True)
@@ -177,7 +180,7 @@ class SettingsDialog:
             bg="#0f172a",
             fg="#94a3b8",
             font=ui.f_xs,
-        ).pack(side="right")
+        ).pack(side="bottom" if sys.platform == "darwin" else "right")
 
         # 하단 저장 / 닫기 / Claude 연동 버튼 (먼저 pack하여 작은 해상도에서도 항상 노출 보장)
         foot = tk.Frame(self.win, bg="#f8fafc", padx=ui.px(16), pady=ui.px(10))
@@ -232,7 +235,27 @@ class SettingsDialog:
 
         # 본문 영역
         body = tk.Frame(self.win, bg="#f8fafc", padx=ui.px(16), pady=ui.px(10))
-        body.pack(fill="both", expand=True)
+        if sys.platform == "darwin":
+            # Keep Save/Cancel visible while the form scrolls on MacBook screens.
+            viewport = tk.Frame(self.win, bg="#f8fafc")
+            viewport.pack(fill="both", expand=True)
+            canvas = tk.Canvas(viewport, bg="#f8fafc", highlightthickness=0)
+            scroll = ttk.Scrollbar(viewport, orient="vertical", command=canvas.yview)
+            scroll.pack(side="right", fill="y")
+            canvas.pack(side="left", fill="both", expand=True)
+            body.destroy()
+            body = tk.Frame(canvas, bg="#f8fafc", padx=ui.px(16), pady=ui.px(10))
+            window = canvas.create_window((0, 0), window=body, anchor="nw")
+            canvas.configure(yscrollcommand=scroll.set)
+            body.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
+            def scroll_form(event):
+                canvas.yview_scroll(-int(event.delta), "units")
+            # Toplevel binding also receives events from its form descendants.
+            self.win.bind("<MouseWheel>", scroll_form, add="+")
+            self.form_canvas = canvas
+        else:
+            body.pack(fill="both", expand=True)
 
         # ── 섹션 1: API 키 설정 ──
         key_card = tk.LabelFrame(
@@ -274,6 +297,7 @@ class SettingsDialog:
         p_row = tk.Frame(preset_card, bg="#ffffff")
         p_row.pack(fill="x")
         pbtn = {"bd": 0, "padx": ui.px(10), "pady": ui.px(6), "font": ui.f_xs_b, "cursor": "hand2"}
+        preset_pack = {"fill": "x", "pady": (0, ui.px(5))} if sys.platform == "darwin" else {"side": "left", "padx": (0, ui.px(6))}
         tk.Button(
             p_row,
             text="🤖 OpenAI GPT-6 믹스 (Luna·Terra·Sol)",
@@ -281,7 +305,7 @@ class SettingsDialog:
             fg="#1e40af",
             command=self.apply_preset_openai,
             **pbtn,
-        ).pack(side="left", padx=(0, ui.px(6)))
+        ).pack(**preset_pack)
         tk.Button(
             p_row,
             text="✨ Gemini 단독 믹스 (Flash·Pro)",
@@ -289,7 +313,7 @@ class SettingsDialog:
             fg="#6b21a8",
             command=self.apply_preset_gemini,
             **pbtn,
-        ).pack(side="left", padx=(0, ui.px(6)))
+        ).pack(**preset_pack)
         tk.Button(
             p_row,
             text="🔀 하이브리드 (Gemini 검색 + GPT-6 판정)",
@@ -297,7 +321,7 @@ class SettingsDialog:
             fg="#166534",
             command=self.apply_preset_hybrid,
             **pbtn,
-        ).pack(side="left")
+        ).pack(**preset_pack)
 
         # ── 섹션 3: 단계별 모델 세부 설정 & 화면 글자 크기 배율 ──
         model_card = tk.LabelFrame(
@@ -313,7 +337,7 @@ class SettingsDialog:
 
         tk.Checkbutton(
             model_card,
-            text="동적 모델 라우팅 사용 (표준/라우터 모델이 난이도를 보고 경량·표준·고난도 모델을 자동 선택)",
+            text="난이도에 따라 경량·표준·고난도 모델 자동 선택" if sys.platform == "darwin" else "동적 모델 라우팅 사용 (표준/라우터 모델이 난이도를 보고 경량·표준·고난도 모델을 자동 선택)",
             variable=self.dynamic_var,
             command=self._sync_dynamic_state,
             bg="#ffffff",

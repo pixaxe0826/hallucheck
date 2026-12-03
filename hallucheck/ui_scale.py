@@ -45,6 +45,16 @@ def enable_high_dpi() -> None:
 
 def get_work_area(root: Any = None) -> tuple[int, int, int, int]:
     """주 모니터의 작업표시줄을 제외한 영역 (left, top, right, bottom) 픽셀 좌표 반환."""
+    if sys.platform == "darwin":
+        try:
+            from AppKit import NSScreen
+            screen = NSScreen.screens()[0]  # Tk's primary screen, in logical points
+            frame, visible = screen.frame(), screen.visibleFrame()
+            left = round(visible.origin.x - frame.origin.x)
+            top = round(frame.size.height - (visible.origin.y - frame.origin.y + visible.size.height))
+            return left, top, left + round(visible.size.width), top + round(visible.size.height)
+        except (ImportError, IndexError, AttributeError):
+            pass
     if sys.platform != "win32":
         import tkinter as tk
         root = root if root is not None else tk._default_root
@@ -125,7 +135,9 @@ class UIScale:
             dpi = float(root.winfo_fpixels("1i"))
         except Exception:
             dpi = 96.0
-        s = compute_auto_scale(sw, sh, dpi=dpi, ui_zoom=ui_zoom)
+        # Aqua/Tk already uses logical points; Retina backing pixels must not
+        # trigger Windows' physical-resolution comfort scaling a second time.
+        s = parse_ui_zoom(ui_zoom) if sys.platform == "darwin" else compute_auto_scale(sw, sh, dpi=dpi, ui_zoom=ui_zoom)
         return cls(scale=s, screen_w=sw, screen_h=sh, dpi=dpi)
 
     def px(self, base_px: float) -> int:
@@ -175,6 +187,8 @@ class UIScale:
         return self.font(13.0, mono=True)
 
     def sidebar_width(self, work_w: int) -> int:
+        if sys.platform == "darwin":
+            return min(self.px(440), max(1, work_w - self.px(12)))
         target = self.px(468)
         return max(390, min(target, int(work_w * 0.36)))
 
@@ -187,6 +201,10 @@ class UIScale:
         if ttk_mod is not None:
             try:
                 style = ttk_mod.Style(root)
+                if sys.platform == "darwin":
+                    style.theme_use("clam")
+                    style.configure("TCombobox", fieldbackground="#ffffff", foreground="#0f172a", background="#e2e8f0")
+                    style.map("TCombobox", fieldbackground=[("readonly", "#ffffff")], foreground=[("readonly", "#0f172a")])
                 style.configure("Vertical.TScrollbar", arrowsize=self.px(14), width=self.px(14))
                 style.configure("TCombobox", arrowsize=self.px(14), padding=self.px(3))
             except Exception:
