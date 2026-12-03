@@ -102,6 +102,12 @@ def _run_startup_test(result_file: Path) -> int:
             state["launcher"] = str(launcher)
             state["terminal_false"] = "Terminal=false\n" in launcher.read_text(encoding="utf-8")
             assert state["wm_class"] == APP_WM_CLASS
+        # Test HTTPS with the certificate bundle shipped inside the executable,
+        # rather than relying on a Python installation on the build machine.
+        from .web_documents import load_web_document
+        source = load_web_document("https://raw.githubusercontent.com/pixaxe0826/hallucheck/main/README.md")
+        assert "hallucheck" in source.document.full_text and len(source.document.full_text) > 1000
+        state["web_source"] = {"url": source.url, "characters": len(source.document.full_text), "sha256": source.sha256}
         temporary = result_file.with_suffix(".tmp")
         temporary.write_text(json.dumps(state), encoding="utf-8")
         temporary.replace(result_file)

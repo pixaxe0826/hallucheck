@@ -10,6 +10,7 @@ import io
 import ipaddress
 import re
 import socket
+import ssl
 import tempfile
 import time
 import zipfile
@@ -56,7 +57,13 @@ def fetch_public_url(url: str) -> tuple[bytes, str, str]:
         if remaining <= 0:
             raise WebSourceError("웹 원문 다운로드 시간이 초과되었습니다.")
         cls = http.client.HTTPSConnection if parsed.scheme.lower() == "https" else http.client.HTTPConnection
-        connection = cls(parsed.hostname, port, timeout=remaining)
+        options = {}
+        if parsed.scheme.lower() == "https":
+            import certifi  # Already required and bundled by OpenAI/httpx.
+            context = ssl.create_default_context()
+            context.load_verify_locations(cafile=certifi.where())
+            options["context"] = context
+        connection = cls(parsed.hostname, port, timeout=remaining, **options)
         # HTTPSConnection still uses the original hostname for TLS/SNI and
         # certificate verification. Connect only to the already checked IP.
         connection._create_connection = lambda address, timeout, source_address=None: socket.create_connection(

@@ -84,6 +84,9 @@ def check_gui_startup(exe_path: Path) -> None:
         while not result.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         state = json.loads(result.read_text(encoding="utf-8"))
+        assert state["web_source"]["url"].startswith("https://") and state["web_source"]["characters"] > 1000
+        assert len(state["web_source"]["sha256"]) == 64
+        print("✅ 실제 패키지의 HTTPS 원문 다운로드·문서 파싱 검사 통과")
         if sys.platform == "win32":
             assert state["console_window"] == 0, "GUI가 콘솔을 생성했습니다."
             taskbar = state["taskbar"]
