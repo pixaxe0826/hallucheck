@@ -148,12 +148,15 @@ class SettingsDialog:
         req_w = self.win.winfo_reqwidth() + ui.px(24)
         req_h = self.win.winfo_reqheight() + ui.px(16)
         w = min(max(ui.px(660), req_w), work_w - ui.px(32))
-        h = min(max(ui.px(650), req_h), work_h - ui.px(32))
+        # Mac geometry height is the content height; its native titlebar also
+        # occupies the visible work area (unlike the frameless overlay).
+        decoration_h = 32 if sys.platform == "darwin" else 0
+        h = min(max(ui.px(650), req_h), work_h - ui.px(32) - decoration_h)
         x, y = clamp_window_pos(
             left + (work_w - w) // 2,
-            top + (work_h - h) // 3,
+            top + (work_h - h - decoration_h) // 3,
             w,
-            h,
+            h + decoration_h,
             (left, top, right, bottom),
         )
         self.win.minsize(min(w, ui.px(560)), min(h, ui.px(520)))

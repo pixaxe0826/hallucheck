@@ -24,6 +24,8 @@ macOS는 `hallucheck.app`을 Dock에 유지하면 됩니다. Linux는 최초 GUI
 `hallucheck` 실행 항목(`Terminal=false`)을 등록하므로 앱 메뉴/독에서 실행·고정할 수 있습니다.
 Linux에서는 실행파일을 유지할 폴더에 먼저 압축을 푼 뒤 시작하세요.
 macOS·Linux에서 터미널로 GUI를 실행해도 독립 백그라운드 프로세스로 전환됩니다.
+macOS에서는 Retina의 논리 좌표를 사용하고 메뉴 막대·Dock을 제외한 영역에 창을 맞춥니다.
+버튼 색상을 직접 렌더링하며, 상단 도구를 두 줄로 배치하고 설정 폼은 스크롤할 수 있습니다.
 CLI·단축키 상주 모드와 MCP의 표준 입출력 연결은 유지됩니다.
 
 Windows 외에 **macOS Apple Silicon(arm64) / Intel(x64), Linux x64**를 지원합니다.

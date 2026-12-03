@@ -197,7 +197,7 @@ class OverlayApp:
 
         self._drag_offset = (0, 0)
         left, _, right, _ = get_work_area()
-        self._expanded_width = self.ui.sidebar_width(max(800, right - left))
+        self._expanded_width = self.ui.sidebar_width(right - left)
         self._build_ui()
         self._refresh_perm_label()
         self.refresh_history()
@@ -1546,6 +1546,8 @@ class OverlayApp:
             tbtn.pack(side="right")
 
     def close(self) -> None:
+        if self._closed:
+            return
         self._closed = True
         if self._after_id is not None:
             try:
@@ -1562,6 +1564,10 @@ class OverlayApp:
         for attr in ("watch_var", "auto_expand_var", "mode_var", "opacity_var"):
             if hasattr(self, attr):
                 delattr(self, attr)
+        # Release PhotoImages on the Tk thread. A bound permission callback
+        # otherwise keeps the closed app in a cycle until a worker triggers GC.
+        self._button_icons.clear()
+        self.permissions.prompt_fn = lambda *_: PromptDecision(approved_folders=[], scope="deny")
         self.root.destroy()
 
     def run(self) -> None:
