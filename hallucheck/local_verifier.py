@@ -791,6 +791,7 @@ def _run_citation_check(
     include_uncited: bool = True,
     progress: Callable[[str], None] = print,
     include_web: bool = False,
+    citations_override: list[ParsedCitation] | None = None,
 ) -> LocalCheckReport:
     """답변 텍스트의 로컬 파일 인용을 파싱·권한 확인·검증하고 리포트를 생성한다."""
     text = text.strip()
@@ -799,7 +800,7 @@ def _run_citation_check(
 
     t0 = time.time()
     progress("① 답변 내 로컬·웹 인용 파싱 중..." if include_web else "① 답변 내 로컬 파일 인용 파싱 중...")
-    citations = parse_citations_regex(text, include_uncited=include_uncited, include_web=include_web)
+    citations = list(citations_override) if citations_override is not None else parse_citations_regex(text, include_uncited=include_uncited, include_web=include_web)
     cited_refs = [c.file_ref for c in citations if not c.is_uncited and c.file_ref and not is_web_reference(c.file_ref)]
     progress(f"   → 인용 {sum(not c.is_uncited for c in citations)}개 · 근거 미표기 {sum(c.is_uncited for c in citations)}개")
 
@@ -892,12 +893,14 @@ def _run_citation_check(
 
 def run_local_check(text: str, settings: Settings, permissions: PermissionManager,
                     candidate_folder: Path | str | None = None, use_llm: bool = True,
-                    include_uncited: bool = True, progress: Callable[[str], None] = print) -> LocalCheckReport:
-    return _run_citation_check(text, settings, permissions, candidate_folder, use_llm, include_uncited, progress)
+                    include_uncited: bool = True, progress: Callable[[str], None] = print,
+                    citations: list[ParsedCitation] | None = None) -> LocalCheckReport:
+    return _run_citation_check(text, settings, permissions, candidate_folder, use_llm, include_uncited, progress, citations_override=citations)
 
 
 def run_mixed_check(text: str, settings: Settings, permissions: PermissionManager,
                     candidate_folder: Path | str | None = None, use_llm: bool = True,
-                    include_uncited: bool = True, progress: Callable[[str], None] = print) -> LocalCheckReport:
+                    include_uncited: bool = True, progress: Callable[[str], None] = print,
+                    citations: list[ParsedCitation] | None = None) -> LocalCheckReport:
     """Verify local files and directly fetched cited URLs in one parallel run."""
-    return _run_citation_check(text, settings, permissions, candidate_folder, use_llm, include_uncited, progress, include_web=True)
+    return _run_citation_check(text, settings, permissions, candidate_folder, use_llm, include_uncited, progress, include_web=True, citations_override=citations)

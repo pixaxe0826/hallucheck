@@ -102,6 +102,7 @@ def _claim_card(i: int, r) -> str:
   <div class="head"><span class="badge {v.verdict}">{ICON[v.verdict]} {LABEL[v.verdict]}</span>
   <span class="conf" title="{escape(v.route_reason or '')}">{model_info}확신도 {v.confidence:.0%}</span></div>
   <h3>{i}. {escape(r.claim.claim)}</h3>
+  {f'<div class="input-location">입력 문서 위치: {escape(r.claim.input_location)}</div>' if r.claim.input_location else ''}
   <p>{escape(v.explanation)}</p>
   {correction}
   {sources_html}

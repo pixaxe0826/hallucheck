@@ -161,6 +161,7 @@ def _item_card(i: int, it: CitationCheckItem) -> str:
     <span class="conf">{method_tag} · 확신도 {it.confidence:.0%}</span>
   </div>
   <h3>{i}. {escape(cit.claim)}</h3>
+  {f'<div class="input-location">입력 문서 위치: {escape(cit.input_location)}</div>' if cit.input_location else ''}
   <p>{escape(it.explanation)}</p>
   {diff_html}
   {"".join(links)}

@@ -26,6 +26,7 @@ LABEL = {
 class Claim:
     claim: str   # 문맥 없이도 이해되는 독립적인 사실 주장
     span: str    # 원문에서 그대로 복사한 해당 구간 (하이라이트용)
+    input_location: str | None = None
 
 
 @dataclass

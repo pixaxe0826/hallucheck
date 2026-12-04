@@ -34,6 +34,8 @@ from .local_verifier import run_local_check, run_mixed_check
 from .permissions import PermissionManager, default_permissions_file
 from .pipeline import make_backend, run_check
 from .report import console_summary, save_report
+from .document_verifier import DOCUMENT_EXTS, run_document_check
+from .document_report import document_console_summary, save_document_report, build_document_feedback_prompt
 
 
 def _utf8_console() -> None:
@@ -155,6 +157,23 @@ def local_check_and_report(
     return path
 
 
+def document_check_and_report(path: Path, settings: Settings, permissions: PermissionManager, mode: str,
+                              use_llm: bool, mock: bool, open_browser: bool, copy_prompt: bool = False) -> Path:
+    from dataclasses import asdict
+    from .overlay import publish_report_event
+    report = run_document_check(path, settings, permissions, mode=mode, use_llm=use_llm, mock=mock)
+    html_path = save_document_report(report, settings.report_dir)
+    publish_report_event(settings.report_dir, "document", html_path)
+    print(document_console_summary(report))
+    print(f"\n📄 문서 검증 리포트: {html_path}")
+    if copy_prompt:
+        from .desktop import set_clipboard_text
+        set_clipboard_text(build_document_feedback_prompt(asdict(report)))
+    if open_browser:
+        webbrowser.open(html_path.as_uri())
+    return html_path
+
+
 def hotkey_mode(settings: Settings, mock: bool, deterministic: bool, open_browser: bool) -> None:
     from .desktop import get_clipboard_text, listen_hotkeys, notify
 
@@ -227,6 +246,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("text", nargs="?", help="검증할 텍스트")
     p.add_argument("--clipboard", "-c", action="store_true", help="클립보드 내용을 검증")
     p.add_argument("--file", "-f", type=Path, help="파일 내용을 검증")
+    p.add_argument("--document", type=Path, help="PDF·DOCX·HWPX 문서를 읽어 검증")
+    p.add_argument("--document-mode", choices=["auto", "local", "web"], default="auto", help="문서 검증 방식 (기본: auto 통합)")
     p.add_argument("--local", "-l", action="store_true", help="로컬 문서(PDF·MD·코드·HWPX·DOCX) 인용 검증 모드")
     p.add_argument("--combined", action="store_true", help="로컬 파일과 직접 가져온 웹 페이지·파일의 인용을 통합 검증")
     p.add_argument("--folder", "-d", type=Path, action="append", default=[], help="이번 실행(1회)에 허용할 로컬 폴더 (생략 시 폴더 선택 팝업)")
@@ -249,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(raw_argv)
     if args.local and args.combined:
         p.error("--local과 --combined 중 하나를 선택하세요.")
+    if args.document and args.file:
+        p.error("--document와 --file 중 하나를 선택하세요.")
 
     if args.permission_dialog:
         from .permissions import run_permission_dialog
@@ -309,6 +332,19 @@ def main(argv: list[str] | None = None) -> int:
         hotkey_mode(settings, args.mock, args.deterministic, open_browser)
         return 0
 
+    document_path = args.document or (args.file if args.file and args.file.suffix.lower() in DOCUMENT_EXTS else None)
+    if document_path:
+        try:
+            perms = PermissionManager(allow_prompt=not args.no_prompt, state_file=default_permissions_file(settings.report_dir))
+            for folder in args.folder:
+                perms.grant(folder, scope="once")
+            document_check_and_report(document_path, settings, perms, mode="local" if args.local else args.document_mode,
+                                      use_llm=not args.deterministic, mock=args.mock, open_browser=open_browser,
+                                      copy_prompt=args.copy_prompt)
+            return 0
+        except Exception as exc:
+            print(f"❌ 문서 검증 실패: {exc}", file=sys.stderr)
+            return 2
     if args.file:
         text = args.file.read_text(encoding="utf-8")
     elif args.clipboard:

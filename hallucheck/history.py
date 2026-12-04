@@ -28,7 +28,7 @@ class HistoryEntry:
     mtime: float
 
     def label_line(self) -> str:
-        kind_tag = "📎통합" if self.kind == "mixed" else ("📎로컬" if self.kind == "local" else "🌐웹")
+        kind_tag = "📄문서" if self.kind == "document" else ("📎통합" if self.kind == "mixed" else ("📎로컬" if self.kind == "local" else "🌐웹"))
         return f"[{self.short_time}] {kind_tag} {self.summary_badges} — {self.preview}"
 
 
@@ -79,6 +79,8 @@ def list_history(report_dir: Path, limit: int = 80) -> list[HistoryEntry]:
             continue
         if p.name.startswith("local_check_"):
             kind = "local"
+        elif p.name.startswith("document_check_"):
+            kind = "document"
         elif p.name.startswith("check_"):
             kind = "web"
         else:
@@ -100,7 +102,14 @@ def list_history(report_dir: Path, limit: int = 80) -> list[HistoryEntry]:
         if not isinstance(data, dict):
             continue
         full_ts, short_ts = _format_timestamps(str(data.get("created_at", "")), mt)
-        if kind == "local":
+        if kind == "document":
+            local_badges, local_count = _summarize_local(data.get("citation_report") or {})
+            web_badges, web_count = _summarize_web(data.get("web_report") or {})
+            cnt = local_count + web_count
+            badges = " · ".join(label for label, count in [(local_badges, local_count), (web_badges, web_count)] if count) or "⚠️검증 결과 없음"
+            if data.get("warnings") or data.get("web_status") in ("not_run", "partial", "error"):
+                badges += " ⚠️"
+        elif kind == "local":
             badges, cnt = _summarize_local(data)
             if data.get("source_mode") == "mixed":
                 kind = "mixed"
@@ -112,7 +121,7 @@ def list_history(report_dir: Path, limit: int = 80) -> list[HistoryEntry]:
                 created_at=full_ts,
                 short_time=short_ts,
                 summary_badges=badges,
-                preview=_clean_preview(str(data.get("text", ""))),
+                preview=_clean_preview(Path(str(data.get("source_path", "문서"))).name if kind == "document" else str(data.get("text", ""))),
                 item_count=cnt,
                 elapsed=float(data.get("elapsed", 0.0) or 0.0),
                 json_path=jpath,

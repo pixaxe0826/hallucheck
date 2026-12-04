@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import webbrowser
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,8 @@ from .feedback_prompt import (
 )
 from .history import HistoryEntry, delete_history_entry, list_history, load_history_payload
 from .icons import line_icon
+from .document_verifier import DOCUMENT_MODES, run_document_check
+from .document_report import build_document_feedback_prompt, document_summary, save_document_report
 from .ui_widgets import compatible_widgets
 from .local_report import save_local_report
 from .local_verifier import LOCAL_ICON, LOCAL_LABEL, LocalCheckReport, run_local_check, run_mixed_check
@@ -196,6 +199,7 @@ class OverlayApp:
         self.auto_expand_var = tk.BooleanVar(master=self.root, value=True)
         self.mode_var = tk.StringVar(master=self.root, value=MODE_CHOICES[0][1])
         self.opacity_var = tk.IntVar(master=self.root, value=self._opacity_pct)
+        self.document_mode_var = tk.StringVar(master=self.root, value=DOCUMENT_MODES[0][1])
 
         self._drag_offset = (0, 0)
         left, _, right, _ = get_work_area()
@@ -434,6 +438,19 @@ class OverlayApp:
         )
         self.history_btn.pack(side="left")
 
+        document_row = tk.Frame(ctrl, bg="#ffffff")
+        document_row.pack(fill="x", pady=(ui.px(8), 0))
+        self.document_btn = tk.Button(document_row, text="문서 열어 검증", bg="#dbeafe", fg="#1e40af",
+                                      bd=0, padx=ui.px(10), pady=ui.px(5), font=ui.f_sm_b,
+                                      cursor="hand2", command=self.choose_document)
+        self.document_btn.pack(side="left", padx=(0, ui.px(7)))
+        self.document_mode_combo = ttk.Combobox(document_row, textvariable=self.document_mode_var,
+                                               values=[label for _, label in DOCUMENT_MODES],
+                                               state="readonly", width=18, font=ui.f_sm)
+        self.document_mode_combo.pack(side="left", fill="x", expand=True)
+        tk.Label(ctrl, text="PDF · DOCX · HWPX / 의미·웹 검증은 설정된 API 사용", bg="#ffffff", fg="#64748b",
+                 font=ui.f_xs, wraplength=sidebar_wrap, anchor="w").pack(fill="x", pady=(ui.px(4), 0))
+
         # 폴더 권한 관리 바
         perm_bar = tk.Frame(self.main_frame, bg="#f8fafc", padx=ui.px(10), pady=ui.px(7))
         perm_bar.pack(fill="x", pady=(max(1, ui.px(1)), max(1, ui.px(1))))
@@ -641,7 +658,9 @@ class OverlayApp:
             if jpath.exists():
                 try:
                     raw = json.loads(jpath.read_text(encoding="utf-8"))
-                    if last_kind == "web":
+                    if last_kind == "document":
+                        self._render_document_json(raw, last_html)
+                    elif last_kind == "web":
                         self._render_web_json(raw, last_html, source_prefix="[배율 재적용]")
                     else:
                         self._render_local_json(raw, last_html, source_prefix="[배율 재적용]")
@@ -813,7 +832,9 @@ class OverlayApp:
             self.status_lbl.config(text=f"❌ 기록 읽기 실패: {e}", bg="#fef2f2", fg="#991b1b")
             return False
         prefix = f"🕘 기록 열람 ({entry.created_at})"
-        if entry.kind in ("local", "mixed"):
+        if entry.kind == "document":
+            self._render_document_json(raw, entry.html_path)
+        elif entry.kind in ("local", "mixed"):
             self._render_local_json(raw, entry.html_path, source_prefix=prefix)
         else:
             self._render_web_json(raw, entry.html_path, source_prefix=prefix)
@@ -1011,6 +1032,12 @@ class OverlayApp:
                 report, html_path = payload
                 self.refresh_history()
                 self._render_web_report(report, html_path)
+            elif kind == "document_done":
+                report, html_path = payload
+                self._last_event_ts = time.time() + 1.0
+                self._refresh_perm_label()
+                self.refresh_history()
+                self._render_document_json(asdict(report), html_path)
 
         # 2) 방식 ②: 클립보드 변화 감지 (복사 버튼 클릭 자동 검증)
         if self.watch_var.get():
@@ -1059,7 +1086,9 @@ class OverlayApp:
                 self.expand()
             self._refresh_perm_label()
             self.refresh_history()
-            if data.get("kind") in ("local", "mixed"):
+            if data.get("kind") == "document":
+                self._render_document_json(raw, hpath)
+            elif data.get("kind") in ("local", "mixed"):
                 self._render_local_json(raw, hpath)
             else:
                 self._render_web_json(raw, hpath)
@@ -1067,6 +1096,41 @@ class OverlayApp:
             pass
 
     # ──────────────────────────── 검증 실행 및 카드 렌더링 ────────────────────────────
+
+    def choose_document(self) -> None:
+        if self._busy.locked():
+            self.status_lbl.config(text="⏳ 이전 검증이 진행 중입니다.", bg="#fffbeb", fg="#92400e")
+            return
+        selected = self.filedialog.askopenfilename(parent=self.root, title="검증할 문서 선택",
+                    filetypes=[("문서 (PDF·DOCX·HWPX)", "*.pdf *.docx *.hwpx"), ("PDF", "*.pdf"),
+                               ("Word 문서", "*.docx"), ("한글 문서", "*.hwpx")])
+        if not selected:
+            return
+        mode = next((key for key, label in DOCUMENT_MODES if label == self.document_mode_var.get()), "auto")
+        self._start_document_verification(Path(selected), mode)
+
+    def _start_document_verification(self, path: Path, mode: str) -> None:
+        if not self._busy.acquire(blocking=False):
+            return
+        use_llm = self._current_mode_code() != "local_det_only" and not self.mock
+        # Keep Tk widgets/interpreters out of worker closures. Closing a window
+        # must release those objects on the Tk thread, even during a long job.
+        settings, permissions, mock = self.settings, self.permissions, self.mock
+        ui_queue, busy = self._ui_queue, self._busy
+        def progress(message):
+            ui_queue.put(("status", (f"⏳ {message}", "#eff6ff", "#1d4ed8")))
+        def worker():
+            try:
+                report = run_document_check(path, settings, permissions, mode=mode,
+                                             use_llm=use_llm, mock=mock, progress=progress)
+                html_path = save_document_report(report, settings.report_dir)
+                publish_report_event(settings.report_dir, "document", html_path)
+                ui_queue.put(("document_done", (report, html_path)))
+            except Exception as exc:
+                ui_queue.put(("status", (f"❌ 문서 검증 실패: {exc}", "#fef2f2", "#991b1b")))
+            finally:
+                busy.release()
+        threading.Thread(target=worker, daemon=True).start()
 
     def trigger_manual(self, run_kind: str) -> None:
         try:
@@ -1315,7 +1379,7 @@ class OverlayApp:
                 badge_text=f"{LOCAL_ICON.get(v, '?')} {LOCAL_LABEL.get(v, v)}",
                 conf_text=c_txt,
                 claim=cit.get("claim", ""),
-                file_header=f"{'🌐' if it.get('source_url') else '📄'} {cit.get('file_ref', '')} · {l_res.get('resolved_label', '')}".strip(" ·"),
+                file_header=(f"📍 {cit.get('input_location')} · " if cit.get('input_location') else "") + f"{'🌐' if it.get('source_url') else '📄'} {cit.get('file_ref', '')} · {l_res.get('resolved_label', '')}".strip(" ·"),
                 explanation=it.get("explanation", ""),
                 diff_note=it.get("diff_note"),
                 reloc_note=f"📍 실제 위치: {it['actual_location']}" if it.get("actual_location") else None,
@@ -1362,13 +1426,15 @@ class OverlayApp:
                 file_path="",
             )
 
-    def _render_web_json(self, data: dict, html_path: Path, source_prefix: str = "[MCP 웹 검증 수신]") -> None:
+    def _render_web_json(self, data: dict, html_path: Path, source_prefix: str = "[MCP 웹 검증 수신]", append: bool = False) -> None:
         self._set_report_path(html_path, "web")
         self._set_feedback_prompt(build_web_feedback_prompt_from_dict(data))
         results = data.get("results", [])
         self.status_lbl.config(text=f"{source_prefix} 주장 {len(results)}건 검증 완료", bg="#f0fdf4", fg="#166534")
-        self._clear_cards()
-        for i, r in enumerate(results, 1):
+        if not append:
+            self._clear_cards()
+        offset = len(self.cards_frame.winfo_children())
+        for i, r in enumerate(results, offset + 1):
             v = r.get("verdict", {})
             vk = v.get("verdict", "insufficient")
             srcs = r.get("evidence", {}).get("sources", [])
@@ -1380,7 +1446,7 @@ class OverlayApp:
                 badge_text=f"{WEB_ICON.get(vk, '?')} {WEB_LABEL.get(vk, vk)}",
                 conf_text=c_txt,
                 claim=r.get("claim", {}).get("claim", ""),
-                file_header=f"🔗 출처 {len(srcs)}건",
+                file_header=(f"📍 {r.get('claim', {}).get('input_location')} · " if r.get('claim', {}).get('input_location') else "") + f"🔗 출처 {len(srcs)}건",
                 explanation=v.get("explanation", ""),
                 diff_note=f"정정: {v['correction']}" if v.get("correction") else None,
                 reloc_note=None,
@@ -1388,6 +1454,26 @@ class OverlayApp:
                 open_uri=srcs[0]["url"] if srcs else "",
                 file_path="",
             )
+
+    def _render_document_json(self, data: dict, html_path: Path) -> None:
+        self._clear_cards()
+        local, web = data.get("citation_report") or {}, data.get("web_report") or {}
+        if local.get("items"):
+            self._render_local_json(local, html_path, source_prefix="[문서 인용]")
+        if web.get("results"):
+            self._render_web_json(web, html_path, source_prefix="[문서 웹 검증]", append=bool(local.get("items")))
+        self._set_report_path(html_path, "document")
+        self._set_feedback_prompt(build_document_feedback_prompt(data))
+        summary, tone = document_summary(data)
+        bg, fg = {"error": ("#fef2f2", "#991b1b"), "warning": ("#fffbeb", "#92400e"),
+                  "success": ("#f0fdf4", "#166534")}[tone]
+        warnings = data.get("warnings") or []
+        note = "\n" + warnings[0] if warnings else ""
+        coverage = f"본문 {int(data.get('extracted_characters', 0)):,}자 · 웹 분석 {data.get('analyzed_batches', 0)}/{data.get('total_batches', 0)}묶음"
+        self.status_lbl.config(text=f"📄 {Path(data.get('source_path', '')).name}\n{summary}\n{coverage}{note}", bg=bg, fg=fg)
+        self._pill_badge_text = "⚠️ 문서 확인 필요" if tone != "success" else "📄 문서 검증 완료"
+        if self._collapsed:
+            self._position_pill()
 
     def _add_card(
         self,
@@ -1564,7 +1650,7 @@ class OverlayApp:
                 hb.unlink()
         except OSError:
             pass
-        for attr in ("watch_var", "auto_expand_var", "mode_var", "opacity_var"):
+        for attr in ("watch_var", "auto_expand_var", "mode_var", "opacity_var", "document_mode_var"):
             if hasattr(self, attr):
                 delattr(self, attr)
         # Release PhotoImages on the Tk thread. A bound permission callback

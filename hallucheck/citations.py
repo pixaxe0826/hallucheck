@@ -124,6 +124,7 @@ class ParsedCitation:
     locator: LocatorSpec = field(default_factory=LocatorSpec)
     quotes: list[str] = field(default_factory=list)
     is_uncited: bool = False    # 근거 표기 없는 단독 사실 주장 여부
+    input_location: str | None = None
 
 
 # ──────────────────────────── 위치 문자열 파서 ────────────────────────────

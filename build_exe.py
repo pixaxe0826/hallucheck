@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -103,6 +104,43 @@ def check_gui_startup(exe_path: Path) -> None:
                 shutil.copytree(Path(tmp) / "ui-check", ROOT / "dist" / "ui-check", dirs_exist_ok=True)
                 print("✅ macOS 작업 영역·컨트롤 잘림 검사 및 실제 앱 화면 캡처 통과")
     print("✅ GUI 콘솔 없음·작업 표시줄/독립 백그라운드 시작 검사 통과")
+
+
+def check_document_input(exe_path: Path) -> None:
+    """Exercise all three input formats through the packaged CLI, without APIs."""
+    import pymupdf
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        refs = root / "references"
+        refs.mkdir()
+        (refs / "spec.md").write_text("The timeout is 10 seconds.", encoding="utf-8")
+        text = "The timeout is 10 seconds (source: spec.md#L1)."
+        for extension in ("pdf", "docx", "hwpx"):
+            source = root / ("입력 문서." + extension)
+            if extension == "pdf":
+                with pymupdf.open() as pdf:
+                    pdf.new_page().insert_text((30, 40), text)
+                    pdf.save(source)
+            else:
+                with zipfile.ZipFile(source, "w") as archive:
+                    if extension == "docx":
+                        archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>' + text + '</w:t></w:r></w:p></w:body></w:document>')
+                    else:
+                        archive.writestr("Contents/section0.xml", '<sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"><hp:p><hp:run><hp:t>' + text + '</hp:t></hp:run></hp:p></sec>')
+            reports = root / ("reports-" + extension)
+            env = {**os.environ, "HC_REPORT_DIR": str(reports)}
+            result = subprocess.run([str(exe_path), "--document", str(source), "--document-mode", "local",
+                                     "--folder", str(refs), "--deterministic", "--no-prompt", "--no-open"],
+                                    capture_output=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+            files = list(reports.glob("document_check_*.json"))
+            if result.returncode or len(files) != 1:
+                raise RuntimeError(f"{extension} 문서 입력 검사 실패: {result.stderr}")
+            data = json.loads(files[0].read_text(encoding="utf-8"))
+            assert data["source_type"] == extension and data["citation_status"] == "completed"
+            items = data["citation_report"]["items"]
+            assert len(items) == 1 and items[0]["verdict"] == "matched", data
+            assert items[0]["citation"]["input_location"]
+    print("✅ 실제 패키지의 PDF·DOCX·HWPX 입력·파싱·로컬 검증·통합 보고서 검사 통과")
 
 
 def _existing_metadata_flags(pkgs: list[str]) -> list[str]:
@@ -197,6 +235,7 @@ def main() -> int:
     print("🎉 단일 실행파일 검증 완료 (SELF_TEST_OK)!")
     check_mcp_stdio(exe_path)
     check_gui_startup(exe_path)
+    check_document_input(exe_path)
     if sys.platform != "win32":
         arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
         os_name = "macos" if sys.platform == "darwin" else "linux"

@@ -47,7 +47,7 @@ def check_and_capture(app, output_dir: Path) -> dict:
     x, y, w, h = _bounds(app.root)
     assert x >= work[0] and y >= work[1] and x + w <= work[2] and y + h <= work[3], (work, (x, y, w, h))
     controls = {}
-    for name in ("settings_btn", "opacity_btn", "local_btn", "history_btn", "open_rep_btn", "copy_prompt_btn", "view_prompt_btn"):
+    for name in ("settings_btn", "opacity_btn", "local_btn", "document_btn", "history_btn", "open_rep_btn", "copy_prompt_btn", "view_prompt_btn"):
         widget = getattr(app, name)
         bx, by, bw, bh = _bounds(widget)
         assert widget.winfo_ismapped() and bw >= widget.winfo_reqwidth(), (name, bw, widget.winfo_reqwidth())

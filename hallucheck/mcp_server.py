@@ -25,6 +25,8 @@ from .documents import format_document_with_markers, load_document, resolve_loca
 from .citations import parse_locator_text
 from .local_report import local_console_summary, save_local_report
 from .local_verifier import run_local_check, run_mixed_check
+from .document_verifier import run_document_check
+from .document_report import save_document_report, document_console_summary
 from .overlay import is_overlay_alive, publish_report_event
 from .permissions import PermissionManager, default_permissions_file
 from .pipeline import run_check
@@ -41,7 +43,8 @@ SERVER_INSTRUCTIONS = """hallucheck는 AI 답변의 환각(hallucination) 및 �
 3. 사용자가 "방금 답변 검증해줘", "로컬 파일이랑 맞는지 확인해줘", "근거 확인해줘"라고 요청하면:
    - 로컬 파일 또는 웹 URL 인용이 포함된 답변은 `verify_citations`에 직전 답변 원문을 요약·수정하지 말고 그대로 넘겨라. 로컬 파일은 승인된 폴더에서, 웹 URL은 해당 페이지·파일을 직접 가져와 병렬 대조한다.
    - 로컬 파일 인용과 웹 URL이 모두 없는 일반 지식 답변은 `verify_web_claims`에 직전 답변 원문을 그대로 넘겨라.
-4. 폴더 권한 확인·추가는 `grant_folder_access`, 권한 목록 조회나 회수는 `manage_folder_permissions`를 사용하라."""
+4. PDF·DOCX·HWPX 문서 자체의 내용을 검증하려면 `verify_document`를 호출하라. 본문을 읽고 문서 내 인용 대조와 출처 없는 사실의 웹 검증을 진행한다.
+5. 폴더 권한 확인·추가는 `grant_folder_access`, 권한 목록 조회나 회수는 `manage_folder_permissions`를 사용하라."""
 
 mcp = MCPServer(
     name="hallucheck",
@@ -53,6 +56,27 @@ SESSION_PERMISSIONS = PermissionManager(
     allow_prompt=True,
     state_file=default_permissions_file(Settings.from_env().report_dir),
 )
+
+
+@mcp.tool()
+def verify_document(document_ref: str, mode: str = "auto", candidate_folder: str = "",
+                    deterministic_only: bool = False, open_report: bool = True) -> str:
+    """승인된 PDF·DOCX·HWPX의 본문을 읽어 검증한다. mode: auto 통합, local 인용, web 웹 사실 검증."""
+    SESSION_PERMISSIONS.ensure_roots_for_verification([document_ref], candidate_folder=candidate_folder.strip() or None)
+    try:
+        resolution = FileResolver(SESSION_PERMISSIONS).resolve(document_ref)
+        if resolution.status != "found" or resolution.resolved_path is None:
+            return f"NOT RUN: 입력 문서를 확정할 수 없습니다 ({resolution.status}). 정확한 경로와 폴더 승인을 확인하세요."
+        settings = Settings.from_env()
+        report = run_document_check(resolution.resolved_path, settings, SESSION_PERMISSIONS,
+                                     mode=mode, use_llm=not deterministic_only, progress=lambda _: None)
+        html_path = save_document_report(report, settings.report_dir)
+        publish_report_event(settings.report_dir, "document", html_path)
+        if open_report and not is_overlay_alive(settings.report_dir):
+            webbrowser.open(html_path.as_uri())
+        return document_console_summary(report) + f"\n\n📄 문서 검증 리포트: {html_path}"
+    finally:
+        SESSION_PERMISSIONS.consume_once_grants()
 
 
 @mcp.tool()
